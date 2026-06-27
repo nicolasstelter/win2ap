@@ -1,0 +1,15 @@
+bin/
+obj/
+node_modules/
+*.user
+*.suo
+.DS_Store
+
+# Build outputs and large publish folders
+publish/
+publish-*/
+release/
+
+# Local debug logs
+*.txt
+!scripts/**/*.txt

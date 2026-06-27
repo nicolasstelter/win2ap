@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TuneBladePi.App/TuneBladePi.App.csproj" />
+    <Project Path="src/TuneBladePi.Core/TuneBladePi.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TuneBladePi.Core.Tests/TuneBladePi.Core.Tests.csproj" />
+  </Folder>
+</Solution>

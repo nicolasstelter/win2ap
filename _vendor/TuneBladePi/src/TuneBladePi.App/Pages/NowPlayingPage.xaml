@@ -1,0 +1,228 @@
+<Page x:Class="TuneBladePi.App.Pages.NowPlayingPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+      xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+      xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+      xmlns:ctl="clr-namespace:TuneBladePi.App.Controls"
+      xmlns:res="clr-namespace:TuneBladePi.App.Resources"
+      mc:Ignorable="d"
+      d:DesignWidth="520" d:DesignHeight="720"
+      Title="Lecture en cours">
+
+    <!-- §7.2 — the page is a two-row layout, not a scroll column: the hero takes all
+         spare height (its cover scales with the window) while the control deck stays
+         pinned and compact at the bottom. This keeps the vertical rhythm intact at any
+         size — no dead gap when tall, no scrollbar when short. -->
+    <Grid Margin="16,12,16,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" MinHeight="220" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- ============================== HERO ============================== -->
+        <Border Grid.Row="0" Margin="0,0,0,12" CornerRadius="10" ClipToBounds="True"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+            <Grid>
+                <!-- Blurred, dimmed cover-art backdrop fills the whole hero (§7.2). A
+                     theme-aware scrim + a gentle bottom-darkening gradient keep the
+                     foreground legible in both light and dark themes. -->
+                <Grid Visibility="{Binding HasArtwork, Converter={StaticResource BoolToVis}}">
+                    <Image Source="{Binding Artwork}" Stretch="UniformToFill">
+                        <Image.Effect>
+                            <BlurEffect Radius="64" KernelType="Gaussian" RenderingBias="Performance" />
+                        </Image.Effect>
+                    </Image>
+                    <Border Background="{DynamicResource ApplicationBackgroundBrush}" Opacity="0.60" />
+                    <Border>
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#00000000" Offset="0.35" />
+                                <GradientStop Color="#59000000" Offset="1.0" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                    </Border>
+                </Grid>
+
+                <!-- Hero content: scaling cover + track text (star), VU meter (auto). -->
+                <Grid Margin="22,20,22,16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- == Now playing (a track is detected) == -->
+                    <Grid Grid.Row="0" Visibility="{Binding HasTrack, Converter={StaticResource BoolToVis}}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Cover art scales uniformly with the available height, capped so
+                             it never dominates a maximised window; stays perfectly square. -->
+                        <Viewbox Grid.Row="0" Stretch="Uniform" StretchDirection="DownOnly"
+                                 Margin="0,0,0,18">
+                            <!-- 384 host with a 320 cover leaves a 32px margin so the soft
+                                 drop shadow is never clipped by the Viewbox bounds. -->
+                            <Grid Width="384" Height="384">
+                                <Border Width="320" Height="320" CornerRadius="16"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                                        Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1">
+                                    <Border.Effect>
+                                        <DropShadowEffect Color="#000000" BlurRadius="30"
+                                                          ShadowDepth="0" Opacity="0.5" />
+                                    </Border.Effect>
+                                    <Grid>
+                                        <ui:SymbolIcon Symbol="MusicNote224" FontSize="120"
+                                                       Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       Visibility="{Binding HasArtwork, Converter={StaticResource BoolToVis}, ConverterParameter=invert}" />
+                                        <Border CornerRadius="16" ClipToBounds="True"
+                                                Visibility="{Binding HasArtwork, Converter={StaticResource BoolToVis}}">
+                                            <Image Source="{Binding Artwork}" Stretch="UniformToFill"
+                                                   AutomationProperties.Name="{x:Static res:Strings.A11y_AlbumArt}" />
+                                        </Border>
+                                    </Grid>
+                                </Border>
+                            </Grid>
+                        </Viewbox>
+
+                        <!-- Track text, centred under the cover. -->
+                        <StackPanel Grid.Row="1" VerticalAlignment="Bottom">
+                            <TextBlock Text="{Binding TrackTitle}" FontSize="22" FontWeight="SemiBold"
+                                       TextAlignment="Center" TextWrapping="Wrap"
+                                       TextTrimming="CharacterEllipsis" MaxHeight="58" />
+                            <TextBlock Text="{Binding TrackArtist}" FontSize="15" Margin="0,3,0,0"
+                                       TextAlignment="Center" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Text="{Binding TrackAlbum}" FontSize="13" Margin="0,1,0,0"
+                                       TextAlignment="Center" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                            <ui:Badge Content="{Binding TrackSource}" Margin="0,10,0,0"
+                                      HorizontalAlignment="Center" Appearance="Secondary"
+                                      Visibility="{Binding TrackSource, Converter={StaticResource StringToVis}}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- == Empty state (§7.7): nothing playing == -->
+                    <StackPanel Grid.Row="0" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Visibility="{Binding HasTrack, Converter={StaticResource BoolToVis}, ConverterParameter=invert}">
+                        <Grid Width="104" Height="104" HorizontalAlignment="Center">
+                            <Ellipse Fill="{DynamicResource ControlFillColorSecondaryBrush}"
+                                     Stroke="{DynamicResource CardStrokeColorDefaultBrush}" StrokeThickness="1" />
+                            <ui:SymbolIcon Symbol="MusicNote224" FontSize="46"
+                                           Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <TextBlock Text="{x:Static res:Strings.NowPlaying_NoMedia}" HorizontalAlignment="Center"
+                                   FontSize="16" FontWeight="SemiBold" Margin="0,16,0,0" />
+                        <TextBlock Text="{x:Static res:Strings.NowPlaying_NoMediaHint}"
+                                   HorizontalAlignment="Center" TextAlignment="Center"
+                                   FontSize="12" TextWrapping="Wrap" MaxWidth="320" Margin="0,4,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+
+                    <!-- Premium stereo VU meter: gradient fill, peak-hold, dB graduations (§7.3) -->
+                    <ctl:StereoVuMeter Grid.Row="1" Height="56"
+                                       LeftLevel="{Binding PeakLeft, Mode=OneWay}"
+                                       RightLevel="{Binding PeakRight, Mode=OneWay}"
+                                       LeftPeak="{Binding PeakHoldLeft, Mode=OneWay}"
+                                       RightPeak="{Binding PeakHoldRight, Mode=OneWay}"
+                                       AutomationProperties.Name="{x:Static res:Strings.A11y_VuMeter}" />
+                </Grid>
+            </Grid>
+        </Border>
+
+        <!-- ========================== CONTROL DECK ========================== -->
+        <StackPanel Grid.Row="1">
+
+            <!-- ===== Status + actions ===== -->
+            <ui:Card Margin="0,0,0,12">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <ui:ProgressRing IsIndeterminate="True" Width="20" Height="20"
+                                         Margin="0,0,10,0"
+                                         Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" />
+                        <Ellipse Width="10" Height="10" Margin="0,0,10,0" VerticalAlignment="Center"
+                                 Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}, ConverterParameter=invert}">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="{DynamicResource TextFillColorTertiaryBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                            <Setter Property="Fill" Value="#22C55E" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                        <TextBlock Text="{Binding StatusText}" FontSize="15" FontWeight="SemiBold"
+                                   TextWrapping="Wrap" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <TextBlock Text="{Binding StatsText}" FontSize="12" Margin="20,4,0,0"
+                               Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                               Visibility="{Binding IsConnected, Converter={StaticResource BoolToVis}}" />
+
+                    <!-- WrapPanel so the two actions reflow instead of clipping when narrow. -->
+                    <WrapPanel Margin="0,14,0,-10">
+                        <!-- Single toggle: label + icon follow the connection state. -->
+                        <ui:Button Appearance="Primary" MinWidth="160" Margin="0,0,10,10"
+                                   Command="{Binding ToggleConnectionCommand}">
+                            <ui:Button.Style>
+                                <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                                    <Setter Property="Content" Value="{x:Static res:Strings.Common_Connect}" />
+                                    <Setter Property="Icon" Value="{ui:SymbolIcon PlugConnected24}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                            <Setter Property="Content" Value="{x:Static res:Strings.Common_Disconnect}" />
+                                            <Setter Property="Icon" Value="{ui:SymbolIcon PlugDisconnected24}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                                            <Setter Property="Content" Value="{x:Static res:Strings.Common_Connecting}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ui:Button.Style>
+                        </ui:Button>
+                        <ui:Button Content="{x:Static res:Strings.NowPlaying_TestConnection}"
+                                   Icon="{ui:SymbolIcon PulseSquare24}"
+                                   Command="{Binding TestConnectionCommand}"
+                                   MinWidth="160" Margin="0,0,0,10" />
+                    </WrapPanel>
+                </StackPanel>
+            </ui:Card>
+
+            <!-- ===== Volume ===== -->
+            <ui:Card>
+                <StackPanel>
+                    <Grid Margin="0,0,0,4">
+                        <TextBlock Text="{x:Static res:Strings.NowPlaying_Volume}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding VolumeLabel}" HorizontalAlignment="Right"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </Grid>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ui:Button Grid.Column="0" Margin="0,0,8,0" Padding="8"
+                                   Command="{Binding ToggleMuteCommand}"
+                                   Icon="{ui:SymbolIcon Speaker224}"
+                                   ToolTip="{x:Static res:Strings.NowPlaying_MuteTooltip}"
+                                   AutomationProperties.Name="{x:Static res:Strings.A11y_Mute}" />
+                        <Slider Grid.Column="1" Minimum="-30" Maximum="0"
+                                Value="{Binding VolumeDb, Mode=TwoWay}"
+                                TickFrequency="1" IsSnapToTickEnabled="True"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="{x:Static res:Strings.NowPlaying_Volume}" />
+                    </Grid>
+                </StackPanel>
+            </ui:Card>
+
+        </StackPanel>
+    </Grid>
+</Page>

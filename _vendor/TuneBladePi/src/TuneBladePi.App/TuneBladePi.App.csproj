@@ -1,0 +1,52 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\TuneBladePi.Core\TuneBladePi.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="WPF-UI" Version="4.3.0" />
+    <PackageReference Include="WPF-UI.Tray" Version="4.3.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+  </ItemGroup>
+
+  <!-- §7.6 — UI strings live in .resx, embedded by the SDK's default globbing:
+       Strings.resx is the neutral (English) fallback and Strings.fr.resx the
+       French satellite. A hand-written public Strings class (Resources\Strings.cs)
+       exposes each key so XAML can bind via {x:Static res:Strings.Key}; lookups
+       follow CurrentUICulture, so a French Windows shows French automatically. -->
+  <ItemGroup>
+    <EmbeddedResource Update="Resources\Strings.fr.resx">
+      <DependentUpon>Strings.resx</DependentUpon>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <!-- §9.2 / §9.4 — product identity and version. <Version> drives the file and
+       assembly version and is what the "About" screen reads back at runtime via
+       the informational version attribute. Bump this for each release tag. -->
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <Product>TuneBladePi</Product>
+    <AssemblyTitle>TuneBladePi</AssemblyTitle>
+    <Company>guinic</Company>
+    <Authors>guinic</Authors>
+    <Description>Stream Windows system audio to a Raspberry Pi running shairport-sync over AirPlay (RAOP).</Description>
+    <Copyright>Copyright © guinic</Copyright>
+    <RepositoryUrl>https://github.com/guinic/TuneBladePi</RepositoryUrl>
+  </PropertyGroup>
+
+</Project>

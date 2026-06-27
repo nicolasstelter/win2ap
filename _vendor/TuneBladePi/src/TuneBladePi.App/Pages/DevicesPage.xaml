@@ -1,0 +1,112 @@
+<Page x:Class="TuneBladePi.App.Pages.DevicesPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+      xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+      xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+      xmlns:res="clr-namespace:TuneBladePi.App.Resources"
+      mc:Ignorable="d"
+      d:DesignWidth="520" d:DesignHeight="720"
+      Title="Appareils">
+
+    <ScrollViewer Padding="16,12,16,16" VerticalScrollBarVisibility="Auto">
+        <ui:Card>
+            <StackPanel>
+                <TextBlock Text="{x:Static res:Strings.Devices_Discovered}" Margin="0,0,0,4" />
+                <Grid Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox Grid.Column="0"
+                              ItemsSource="{Binding DiscoveredReceivers}"
+                              SelectedItem="{Binding SelectedReceiver}"
+                              DisplayMemberPath="Display"
+                              MinWidth="200"
+                              ToolTip="{x:Static res:Strings.Devices_DiscoveredTooltip}"
+                              AutomationProperties.Name="{x:Static res:Strings.Devices_Discovered}" />
+                    <ui:Button Grid.Column="1" Margin="8,0,0,0"
+                               Content="{x:Static res:Strings.Common_Scan}"
+                               Icon="{ui:SymbolIcon Search24}"
+                               Command="{Binding ScanCommand}" />
+                </Grid>
+
+                <StackPanel Margin="0,0,0,12">
+                    <TextBlock Text="{x:Static res:Strings.Devices_PiIp}" Margin="0,0,0,4" />
+                    <ui:TextBox x:Name="HostBox"
+                                Text="{Binding ReceiverHost, UpdateSourceTrigger=PropertyChanged}"
+                                PlaceholderText="192.168.129.12"
+                                ToolTip="{x:Static res:Strings.Devices_PiIpTooltip}"
+                                AutomationProperties.Name="{x:Static res:Strings.Devices_PiIp}" />
+                    <TextBlock Text="{Binding (Validation.Errors)/ErrorContent, ElementName=HostBox}"
+                               Foreground="{DynamicResource SystemFillColorCriticalBrush}"
+                               FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
+                               Visibility="{Binding (Validation.HasError), ElementName=HostBox, Converter={StaticResource BoolToVis}}" />
+                </StackPanel>
+
+                <StackPanel Margin="0,0,0,12">
+                    <TextBlock Text="{x:Static res:Strings.Devices_RtspPort}" Margin="0,0,0,4" />
+                    <ui:TextBox x:Name="PortBox"
+                                Text="{Binding RtspPort, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}"
+                                PlaceholderText="5000"
+                                ToolTip="{x:Static res:Strings.Devices_RtspPortTooltip}"
+                                AutomationProperties.Name="{x:Static res:Strings.Devices_RtspPort}" />
+                    <TextBlock Text="{Binding (Validation.Errors)/ErrorContent, ElementName=PortBox}"
+                               Foreground="{DynamicResource SystemFillColorCriticalBrush}"
+                               FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
+                               Visibility="{Binding (Validation.HasError), ElementName=PortBox, Converter={StaticResource BoolToVis}}" />
+                </StackPanel>
+
+                <TextBlock Text="{x:Static res:Strings.Devices_SenderName}" Margin="0,0,0,4" />
+                <ui:TextBox Text="{Binding SenderName, UpdateSourceTrigger=PropertyChanged}"
+                            PlaceholderText="TuneBladePi" Margin="0,0,0,12"
+                            ToolTip="{x:Static res:Strings.Devices_SenderNameTooltip}"
+                            AutomationProperties.Name="{x:Static res:Strings.Devices_SenderName}" />
+
+                <TextBlock Text="{x:Static res:Strings.Devices_Output}" Margin="0,0,0,4" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox Grid.Column="0"
+                              ItemsSource="{Binding RenderDevices}"
+                              SelectedItem="{Binding SelectedRenderDevice}"
+                              DisplayMemberPath="Name"
+                              MinWidth="200"
+                              ToolTip="{x:Static res:Strings.Devices_OutputTooltip}"
+                              AutomationProperties.Name="{x:Static res:Strings.Devices_Output}" />
+                    <ui:Button Grid.Column="1" Margin="8,0,0,0"
+                               Content="{x:Static res:Strings.Common_Refresh}"
+                               Icon="{ui:SymbolIcon ArrowSync24}"
+                               Command="{Binding RefreshRenderDevicesCommand}" />
+                </Grid>
+
+                <TextBlock Text="{x:Static res:Strings.Devices_Source}" Margin="0,16,0,4" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox Grid.Column="0"
+                              IsEnabled="{Binding CanCapturePerApp}"
+                              ItemsSource="{Binding CaptureSources}"
+                              SelectedItem="{Binding SelectedCaptureSource}"
+                              DisplayMemberPath="DisplayName"
+                              MinWidth="200"
+                              ToolTip="{x:Static res:Strings.Devices_SourceTooltip}"
+                              AutomationProperties.Name="{x:Static res:Strings.Devices_Source}" />
+                    <ui:Button Grid.Column="1" Margin="8,0,0,0"
+                               IsEnabled="{Binding CanCapturePerApp}"
+                               Content="{x:Static res:Strings.Common_Refresh}"
+                               Icon="{ui:SymbolIcon ArrowSync24}"
+                               Command="{Binding RefreshCaptureSourcesCommand}" />
+                </Grid>
+                <TextBlock Text="{x:Static res:Strings.Devices_SourceUnsupported}"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"
+                           Visibility="{Binding CanCapturePerApp, Converter={StaticResource BoolToVis}, ConverterParameter=invert}" />
+            </StackPanel>
+        </ui:Card>
+    </ScrollViewer>
+</Page>

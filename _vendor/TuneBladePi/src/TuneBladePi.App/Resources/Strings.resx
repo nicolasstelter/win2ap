@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+
+  <!-- Common (reused across pages) -->
+  <data name="Common_Connect" xml:space="preserve"><value>Connect</value></data>
+  <data name="Common_Disconnect" xml:space="preserve"><value>Disconnect</value></data>
+  <data name="Common_Connecting" xml:space="preserve"><value>Connecting…</value></data>
+  <data name="Common_Cancel" xml:space="preserve"><value>Cancel</value></data>
+  <data name="Common_Scan" xml:space="preserve"><value>Scan</value></data>
+  <data name="Common_Refresh" xml:space="preserve"><value>Refresh</value></data>
+  <data name="Common_Copy" xml:space="preserve"><value>Copy</value></data>
+  <data name="Common_Clear" xml:space="preserve"><value>Clear</value></data>
+  <data name="Common_Save" xml:space="preserve"><value>Save</value></data>
+
+  <!-- System tray menu -->
+  <data name="Tray_Open" xml:space="preserve"><value>Open TuneBladePi</value></data>
+  <data name="Tray_Mute" xml:space="preserve"><value>Mute</value></data>
+  <data name="Tray_Quit" xml:space="preserve"><value>Quit</value></data>
+
+  <!-- Window / title bar -->
+  <data name="Window_TitleBar" xml:space="preserve"><value>TuneBladePi — AirPlay sender</value></data>
+
+  <!-- Firewall banner -->
+  <data name="Firewall_Heading" xml:space="preserve"><value>Audio not playing?</value></data>
+  <data name="Firewall_Body" xml:space="preserve"><value>The receiver isn't reaching this PC — Windows Firewall may be blocking inbound audio timing. Add the rule, then reconnect.</value></data>
+  <data name="Firewall_Action" xml:space="preserve"><value>Add firewall rule</value></data>
+
+  <!-- Reconnect banner -->
+  <data name="Reconnect_Heading" xml:space="preserve"><value>Connection lost</value></data>
+
+  <!-- Navigation -->
+  <data name="Nav_NowPlaying" xml:space="preserve"><value>Now playing</value></data>
+  <data name="Nav_Devices" xml:space="preserve"><value>Devices</value></data>
+  <data name="Nav_Settings" xml:space="preserve"><value>Settings</value></data>
+  <data name="Nav_Log" xml:space="preserve"><value>Log</value></data>
+  <data name="Nav_AutomationName" xml:space="preserve"><value>Main navigation</value></data>
+
+  <!-- Now playing page -->
+  <data name="NowPlaying_NoMedia" xml:space="preserve"><value>No media detected</value></data>
+  <data name="NowPlaying_NoMediaHint" xml:space="preserve"><value>Play something on Windows and it appears on the Pi.</value></data>
+  <data name="NowPlaying_TestConnection" xml:space="preserve"><value>Test connection</value></data>
+  <data name="NowPlaying_Volume" xml:space="preserve"><value>Volume</value></data>
+  <data name="NowPlaying_MuteTooltip" xml:space="preserve"><value>Mute / unmute</value></data>
+
+  <!-- Accessibility names -->
+  <data name="A11y_AlbumArt" xml:space="preserve"><value>Album artwork</value></data>
+  <data name="A11y_VuMeter" xml:space="preserve"><value>Stereo audio level</value></data>
+  <data name="A11y_Mute" xml:space="preserve"><value>Mute</value></data>
+
+  <!-- Devices page -->
+  <data name="Devices_Discovered" xml:space="preserve"><value>Discovered devices</value></data>
+  <data name="Devices_DiscoveredTooltip" xml:space="preserve"><value>AirPlay receivers found on your network (mDNS)</value></data>
+  <data name="Devices_PiIp" xml:space="preserve"><value>Raspberry Pi IP address</value></data>
+  <data name="Devices_PiIpTooltip" xml:space="preserve"><value>Fixed IP or hostname of the Raspberry Pi (e.g. 192.168.129.12).</value></data>
+  <data name="Devices_RtspPort" xml:space="preserve"><value>RTSP port</value></data>
+  <data name="Devices_RtspPortTooltip" xml:space="preserve"><value>shairport-sync's RTSP port on the Pi (5000 by default).</value></data>
+  <data name="Devices_SenderName" xml:space="preserve"><value>Sender name</value></data>
+  <data name="Devices_SenderNameTooltip" xml:space="preserve"><value>Name shown on the Pi for this AirPlay sender.</value></data>
+  <data name="Devices_Output" xml:space="preserve"><value>Output to capture</value></data>
+  <data name="Devices_OutputTooltip" xml:space="preserve"><value>Which Windows output is streamed to the Pi. Applies on the next connection.</value></data>
+  <data name="Devices_Source" xml:space="preserve"><value>App to capture</value></data>
+  <data name="Devices_SourceTooltip" xml:space="preserve"><value>Stream a single application's audio instead of the whole system. Applies on the next connection.</value></data>
+  <data name="Devices_SourceUnsupported" xml:space="preserve"><value>Per-application capture requires Windows 11 (or Windows 10 21H2 / build 20348).</value></data>
+
+  <!-- Settings page -->
+  <data name="Settings_Latency" xml:space="preserve"><value>Latency (ms)</value></data>
+  <data name="Settings_LatencyTooltip" xml:space="preserve"><value>Audio buffer in milliseconds. Higher = more robust but more delay (2000 ms recommended).</value></data>
+  <data name="Settings_Silence" xml:space="preserve"><value>Auto-pause after silence (seconds, 0 = off)</value></data>
+  <data name="Settings_SilenceTooltip" xml:space="preserve"><value>Pauses the stream after this many seconds of silence. 0 disables auto-pause.</value></data>
+  <data name="Settings_SendMetadata" xml:space="preserve"><value>Send now-playing info to the Pi (title, art, progress)</value></data>
+  <data name="Settings_MuteLocal" xml:space="preserve"><value>Mute this PC's speakers while streaming (avoid hearing it twice)</value></data>
+  <data name="Settings_TestTone" xml:space="preserve"><value>Use sine test tone (skip audio capture)</value></data>
+  <data name="Settings_AutoReconnect" xml:space="preserve"><value>Auto-reconnect on drop</value></data>
+  <data name="Settings_Appearance" xml:space="preserve"><value>Appearance</value></data>
+  <data name="Settings_Theme" xml:space="preserve"><value>Theme</value></data>
+  <data name="Settings_ThemeTooltip" xml:space="preserve"><value>Light, dark or follow the Windows theme.</value></data>
+  <data name="Settings_StartupSection" xml:space="preserve"><value>Startup &amp; notification area</value></data>
+  <data name="Settings_AutoConnect" xml:space="preserve"><value>Connect to the saved device on launch</value></data>
+  <data name="Settings_MinimizeToTray" xml:space="preserve"><value>Minimise to the notification area (keep streaming in the background)</value></data>
+  <data name="Settings_StartMinimized" xml:space="preserve"><value>Start minimised to the tray</value></data>
+  <data name="Settings_StartWithWindows" xml:space="preserve"><value>Start with Windows</value></data>
+
+  <!-- Log page -->
+  <data name="Log_LevelLabel" xml:space="preserve"><value>Level:</value></data>
+  <data name="Log_FilterTooltip" xml:space="preserve"><value>Filter lines by severity.</value></data>
+  <data name="Log_FilterName" xml:space="preserve"><value>Minimum severity level</value></data>
+  <data name="Log_CopyTooltip" xml:space="preserve"><value>Copy the visible lines to the clipboard.</value></data>
+  <data name="Log_ClearTooltip" xml:space="preserve"><value>Clear the log.</value></data>
+  <data name="Log_SaveTooltip" xml:space="preserve"><value>Save the full log to a file.</value></data>
+  <data name="Log_ListName" xml:space="preserve"><value>Activity log</value></data>
+
+  <!-- About card -->
+  <data name="About_Heading" xml:space="preserve"><value>About</value></data>
+  <data name="About_Tagline" xml:space="preserve"><value>Stream Windows system audio to a Raspberry Pi over AirPlay.</value></data>
+</root>
