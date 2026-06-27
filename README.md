@@ -31,7 +31,7 @@ cd release
 ```
 
 1. Right-click the tray icon → **Stream to…** → pick your Apple TV  
-2. Enter the 4-digit PIN shown on the TV  
+2. Enter the 4-digit PIN shown on the TV (only needed once — pairing is saved under `%LOCALAPPDATA%\WinAirPlay\pairings\`)  
 3. Keep **Mute PC speakers** unchecked if the TV stays silent  
 
 Logs: `%LOCALAPPDATA%\WinAirPlay\stream.log`

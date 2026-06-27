@@ -27,6 +27,7 @@ const PREBUFFER_FRAMES = Math.max(1, Number(process.env.WIN_AIRPLAY_PREBUFFER_FR
 const PREBUFFER_BYTES = PCM_FRAME_BYTES * PREBUFFER_FRAMES;
 const PCM_PORT = Number(process.env.WIN_AIRPLAY_PCM_PORT || 0);
 const LATENCY_MS = Number(process.env.WIN_AIRPLAY_LATENCY_MS || 80);
+const LATENCY_FRAMES = Number(process.env.WIN_AIRPLAY_LATENCY_FRAMES || 4410);
 const PACKETS_IN_BUFFER = Math.max(4, Math.ceil((LATENCY_MS / 1000) * 44100 / 352));
 const STREAM_FLUSH_MS = 20;
 let playbackClockSynced = false;
@@ -37,7 +38,7 @@ function syncPlaybackClock() {
   try {
     for (const key of Object.keys(airtunes.devices.devices)) {
       const dev = airtunes.devices.devices[key];
-      dev?.audioOut?.resyncClock?.(0);
+      dev?.audioOut?.resyncClock?.(LATENCY_FRAMES);
       break;
     }
   } catch { /* ignore */ }

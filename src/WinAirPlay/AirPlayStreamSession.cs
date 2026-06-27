@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using NAudio.CoreAudioApi;
+using TuneBladePi.Core.Audio;
 using TuneBladePi.Core.Discovery;
 
 namespace WinAirPlay;
@@ -15,6 +16,9 @@ internal sealed class AppSettings
     public int LastReceiverPort { get; set; } = 7000;
     public string? LastReceiverName { get; set; }
     public bool MuteLocalSpeakers { get; set; }
+
+    /// <summary>WASAPI render endpoint id to capture, or null for the system default.</summary>
+    public string? RenderDeviceId { get; set; }
 
     public static AppSettings Load()
     {
@@ -70,7 +74,14 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
 
     public bool IsActive => Phase is StreamPhase.Pairing or StreamPhase.Streaming;
 
-    public async Task StartAsync(string host, int port, string? pin, string name, bool muteLocal, CancellationToken externalCt)
+    public async Task StartAsync(
+        string host,
+        int port,
+        string? pin,
+        string name,
+        bool muteLocal,
+        string? renderDeviceId,
+        CancellationToken externalCt)
     {
         if (IsActive)
             throw new InvalidOperationException("Already streaming.");
@@ -127,6 +138,8 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
             },
             EnableRaisingEvents = true,
         };
+        Directory.CreateDirectory(AppPaths.PairingsDir);
+        _node.StartInfo.Environment["WIN_AIRPLAY_PAIRING_DIR"] = AppPaths.PairingsDir;
         _node.StartInfo.Environment["WIN_AIRPLAY_PIN_PORT"] = pinPort.ToString();
         _node.StartInfo.Environment["WIN_AIRPLAY_PCM_PORT"] = pcmPort.ToString();
         _node.StartInfo.Environment["WIN_AIRPLAY_PREBUFFER_FRAMES"] = "1";
@@ -188,7 +201,8 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         await readySignal.Task.WaitAsync(readyLinked.Token);
 
         Log("AirPlay paired — starting audio capture.");
-        StartCaptureProcess(captureExe, ct);
+        Log(DescribeCaptureSource(renderDeviceId));
+        StartCaptureProcess(captureExe, renderDeviceId, ct);
         _ = PumpAudioToNodeAsync(pcmPort, ct);
 
         SetPhase(StreamPhase.Streaming);
@@ -207,7 +221,7 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         catch (OperationCanceledException) { /* stop requested */ }
     }
 
-    private void StartCaptureProcess(string captureExe, CancellationToken ct)
+    private void StartCaptureProcess(string captureExe, string? renderDeviceId, CancellationToken ct)
     {
         _capture = new Process
         {
@@ -221,6 +235,8 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
             },
             EnableRaisingEvents = true,
         };
+        if (!string.IsNullOrWhiteSpace(renderDeviceId))
+            _capture.StartInfo.Environment["WIN_AIRPLAY_RENDER_DEVICE"] = renderDeviceId;
         _capture.ErrorDataReceived += (_, e) =>
         {
             if (e.Data is null) return;
@@ -379,6 +395,27 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         string.Equals(line, "READY", StringComparison.Ordinal) ||
         line.Contains("Connected — streaming", StringComparison.Ordinal);
 
+    private static string DescribeCaptureSource(string? renderDeviceId)
+    {
+        if (string.IsNullOrWhiteSpace(renderDeviceId))
+            return "Capture source: Windows default output";
+
+        var match = AudioDevices.ListRenderDevices().FirstOrDefault(d => d.Id == renderDeviceId);
+        if (match is not null)
+            return $"Capture source: {match.Name}";
+
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            using var d = en.GetDevice(renderDeviceId);
+            return $"Capture source: {d.FriendlyName}";
+        }
+        catch
+        {
+            return "Capture source: saved output device";
+        }
+    }
+
     private static bool ShouldShowInTray(string line) =>
         line.StartsWith("[stats]", StringComparison.Ordinal) ||
         line.StartsWith("[debug] audio packet send stats", StringComparison.Ordinal) ||
@@ -394,7 +431,9 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         line.StartsWith("Using ", StringComparison.Ordinal) ||
         line.StartsWith("WARNING:", StringComparison.Ordinal) ||
         line.Contains("Pairing failed", StringComparison.Ordinal) ||
-        line.Contains("Submitting pairing code", StringComparison.Ordinal);
+        line.Contains("Submitting pairing code", StringComparison.Ordinal) ||
+        line.Contains("Using saved pairing", StringComparison.Ordinal) ||
+        line.Contains("Using saved auth", StringComparison.Ordinal);
 
     private static int GetFreeTcpPort()
     {

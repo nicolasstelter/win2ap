@@ -1,3 +1,4 @@
+using TuneBladePi.Core.Audio;
 using TuneBladePi.Core.Discovery;
 using System.Diagnostics;
 
@@ -9,6 +10,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ContextMenuStrip _menu;
     private readonly ToolStripMenuItem _statusItem;
     private readonly ToolStripMenuItem _devicesMenu;
+    private readonly ToolStripMenuItem _captureMenu;
     private readonly ToolStripMenuItem _stopItem;
     private readonly ToolStripMenuItem _muteItem;
     private readonly ToolStripMenuItem _firewallItem;
@@ -25,6 +27,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         _statusItem = new ToolStripMenuItem("WinAirPlay — idle") { Enabled = false };
         _devicesMenu = new ToolStripMenuItem("Stream to…");
+        _captureMenu = new ToolStripMenuItem("Capture from…");
         _stopItem = new ToolStripMenuItem("Stop streaming", null, (_, _) => _ = StopStreamingAsync()) { Enabled = false };
         _muteItem = new ToolStripMenuItem("Mute PC speakers (may silence TV stream)")
         {
@@ -37,6 +40,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _menu.Items.Add(_statusItem);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_devicesMenu);
+        _menu.Items.Add(_captureMenu);
         _menu.Items.Add(_stopItem);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_muteItem);
@@ -55,6 +59,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         };
         _tray.DoubleClick += (_, _) => _ = StreamLastReceiverAsync();
 
+        RebuildCaptureMenu();
         _ = RefreshReceiversAsync();
     }
 
@@ -163,7 +168,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         try
         {
-            await _session.StartAsync(host, port, pin: null, name, _settings.MuteLocalSpeakers, CancellationToken.None);
+            await _session.StartAsync(
+                host, port, pin: null, name, _settings.MuteLocalSpeakers, _settings.RenderDeviceId, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -179,6 +185,42 @@ internal sealed class TrayApplicationContext : ApplicationContext
         if (form.ShowDialog() != DialogResult.OK || form.PinCode.Length != 4)
             return;
         _ = _session?.SubmitPinAsync(form.PinCode);
+    }
+
+    private void RebuildCaptureMenu()
+    {
+        _captureMenu.DropDownItems.Clear();
+        var devices = AudioDevices.ListRenderDevices();
+        var selectedId = _settings.RenderDeviceId;
+
+        foreach (var device in devices)
+        {
+            var isSelected = device.IsFollowDefault
+                ? string.IsNullOrEmpty(selectedId)
+                : device.Id == selectedId;
+            var label = device.IsDefault && !device.IsFollowDefault
+                ? $"{device.Name} (Windows default)"
+                : device.Name;
+            var item = new ToolStripMenuItem(label)
+            {
+                Checked = isSelected,
+                CheckOnClick = false,
+            };
+            item.Click += (_, _) => SelectCaptureDevice(device);
+            _captureMenu.DropDownItems.Add(item);
+        }
+
+        _captureMenu.DropDownItems.Add(new ToolStripSeparator());
+        _captureMenu.DropDownItems.Add("Refresh list", null, (_, _) => RebuildCaptureMenu());
+    }
+
+    private void SelectCaptureDevice(RenderDevice device)
+    {
+        _settings.RenderDeviceId = device.IsFollowDefault ? null : device.Id;
+        _settings.Save();
+        RebuildCaptureMenu();
+        var name = device.IsFollowDefault ? "Windows default output" : device.Name;
+        SetStatus($"Capture source: {name}");
     }
 
     private async Task StopStreamingAsync()

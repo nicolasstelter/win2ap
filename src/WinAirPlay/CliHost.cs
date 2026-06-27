@@ -152,7 +152,7 @@ Audio stack powered by TuneBladePi.Core (https://github.com/guinic/TuneBladePi)
 
         try
         {
-            await session.StartAsync(host, port, pin, name, muteLocal: false, ct);
+            await session.StartAsync(host, port, pin, name, muteLocal: false, renderDeviceId: null, ct);
             await Task.Delay(Timeout.Infinite, ct);
         }
         catch (OperationCanceledException)

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using NAudio.CoreAudioApi;
 using TuneBladePi.Core.Audio;
 
 // Captures system audio and writes raw PCM (s16le, 44100 Hz, stereo) to stdout.
@@ -15,7 +16,11 @@ Console.CancelKeyPress += (_, e) =>
     cts.Cancel();
 };
 
-var source = new WasapiLoopbackSource(sampleRate, renderDeviceId: null);
+var renderDeviceId = Environment.GetEnvironmentVariable("WIN_AIRPLAY_RENDER_DEVICE");
+if (string.IsNullOrWhiteSpace(renderDeviceId))
+    renderDeviceId = null;
+
+var source = new WasapiLoopbackSource(sampleRate, renderDeviceId);
 source.Log += m => Console.Error.WriteLine($"[capture] {m}");
 source.Start();
 
@@ -23,7 +28,8 @@ var pcm = new short[samplesPerFrame];
 var frameTicks = (long)(Stopwatch.Frequency * (double)frameSamples / sampleRate);
 var nextTick = Stopwatch.GetTimestamp();
 
-Console.Error.WriteLine("Capturing system audio (44100 Hz stereo, 352-sample frames)…");
+var deviceLabel = DescribeRenderDevice(renderDeviceId);
+Console.Error.WriteLine($"Capturing from {deviceLabel} (44100 Hz stereo, 352-sample frames)…");
 
 try
 {
@@ -55,4 +61,25 @@ finally
 {
     source.Stop();
     source.Dispose();
+}
+
+static string DescribeRenderDevice(string? id)
+{
+    if (string.IsNullOrWhiteSpace(id))
+        return "Windows default output";
+
+    var match = AudioDevices.ListRenderDevices().FirstOrDefault(d => d.Id == id);
+    if (match is not null)
+        return match.Name;
+
+    try
+    {
+        using var en = new MMDeviceEnumerator();
+        using var d = en.GetDevice(id);
+        return d.FriendlyName;
+    }
+    catch
+    {
+        return id;
+    }
 }

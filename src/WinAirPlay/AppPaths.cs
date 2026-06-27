@@ -59,6 +59,12 @@ internal static class AppPaths
             "WinAirPlay",
             "settings.json");
 
+    public static string PairingsDir =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "WinAirPlay",
+            "pairings");
+
     public static string FirewallScript
     {
         get

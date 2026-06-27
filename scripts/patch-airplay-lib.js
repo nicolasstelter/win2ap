@@ -36,6 +36,48 @@ function __winAirPlayLocalMac() {
 function __winAirPlaySessionUuid() {
   return require('crypto').randomUUID();
 }
+function __winAirPlayPairingPath(host, port) {
+  const path = require('path');
+  const base = process.env.WIN_AIRPLAY_PAIRING_DIR
+    || path.join(process.env.LOCALAPPDATA || process.env.APPDATA || '.', 'WinAirPlay', 'pairings');
+  const safe = String(host + '_' + port).replace(/[^a-zA-Z0-9._-]/g, '_');
+  return path.join(base, safe + '.json');
+}
+function __winAirPlayLoadPairing(host, port) {
+  const fs = require('fs');
+  try {
+    const p = __winAirPlayPairingPath(host, port);
+    if (!fs.existsSync(p)) return null;
+    return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch { return null; }
+}
+function __winAirPlaySavePairing(host, port, data) {
+  const fs = require('fs');
+  const path = require('path');
+  try {
+    const p = __winAirPlayPairingPath(host, port);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const existing = __winAirPlayLoadPairing(host, port) || {};
+    const merged = Object.assign(existing, data);
+    for (const k of Object.keys(merged)) if (merged[k] == null) delete merged[k];
+    fs.writeFileSync(p, JSON.stringify(merged, null, 2));
+  } catch { /* best effort */ }
+}
+function __winAirPlayApplyPairing(client, saved) {
+  if (!saved) return false;
+  let applied = false;
+  if (saved.auth_secret) { client.authSecret = saved.auth_secret; applied = true; }
+  if (saved.pairing_id) client.pairingId = saved.pairing_id;
+  if (saved.credentials) {
+    try {
+      client.credentials = Credentials.parse(saved.credentials);
+      applied = true;
+    } catch { /* ignore corrupt store */ }
+  }
+  if (saved.seed) client.seed = Buffer.from(saved.seed, 'hex');
+  if (saved.private_key) client.privateKey = Buffer.from(saved.private_key, 'hex');
+  return applied;
+}
 `;
 
 // 262144 = 0x40000 = ALAC/44100/16/2 in the AirPlay 2 format bitmask (NOT raw PCM).
@@ -60,6 +102,55 @@ for (const file of rtspTargets) {
       'deviceID: __winAirPlayLocalMac(),\n                sessionUUID: __winAirPlaySessionUuid(),',
     );
     changed = true;
+  } else if (!src.includes('function __winAirPlayLoadPairing')) {
+    const anchor = 'function __winAirPlaySessionUuid() {\n  return require(\'crypto\').randomUUID();\n}\n';
+    const pairingHelper = `
+function __winAirPlayPairingPath(host, port) {
+  const path = require('path');
+  const base = process.env.WIN_AIRPLAY_PAIRING_DIR
+    || path.join(process.env.LOCALAPPDATA || process.env.APPDATA || '.', 'WinAirPlay', 'pairings');
+  const safe = String(host + '_' + port).replace(/[^a-zA-Z0-9._-]/g, '_');
+  return path.join(base, safe + '.json');
+}
+function __winAirPlayLoadPairing(host, port) {
+  const fs = require('fs');
+  try {
+    const p = __winAirPlayPairingPath(host, port);
+    if (!fs.existsSync(p)) return null;
+    return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch { return null; }
+}
+function __winAirPlaySavePairing(host, port, data) {
+  const fs = require('fs');
+  const path = require('path');
+  try {
+    const p = __winAirPlayPairingPath(host, port);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const existing = __winAirPlayLoadPairing(host, port) || {};
+    const merged = Object.assign(existing, data);
+    for (const k of Object.keys(merged)) if (merged[k] == null) delete merged[k];
+    fs.writeFileSync(p, JSON.stringify(merged, null, 2));
+  } catch { /* best effort */ }
+}
+function __winAirPlayApplyPairing(client, saved) {
+  if (!saved) return false;
+  let applied = false;
+  if (saved.auth_secret) { client.authSecret = saved.auth_secret; applied = true; }
+  if (saved.pairing_id) client.pairingId = saved.pairing_id;
+  if (saved.credentials) {
+    try {
+      client.credentials = Credentials.parse(saved.credentials);
+      applied = true;
+    } catch { /* ignore corrupt store */ }
+  }
+  if (saved.seed) client.seed = Buffer.from(saved.seed, 'hex');
+  if (saved.private_key) client.privateKey = Buffer.from(saved.private_key, 'hex');
+  return applied;
+}`;
+    if (src.includes(anchor)) {
+      src = src.replace(anchor, anchor + pairingHelper);
+      changed = true;
+    }
   }
 
   if (src.includes('audioFormat: 4194304')) {
@@ -79,6 +170,84 @@ for (const file of rtspTargets) {
   src = src.replace(/latencyMin: Number\(process\.env\.WIN_AIRPLAY_LATENCY_FRAMES \|\| \d+\)[^\n]*/g, LATENCY_MIN_LINE);
   src = src.replace(/latencyMin: \d+,[^\n]*/g, LATENCY_MIN_LINE);
   if (src !== beforeMin) changed = true;
+
+  // Remember receiver port for pairing file names.
+  const portNeedle = 'Client.prototype.startHandshake = function (udpServers, host, port) {\n    this.startTimeout();\n    this.hostip = host;';
+  const portFix = 'Client.prototype.startHandshake = function (udpServers, host, port) {\n    this.startTimeout();\n    this.hostip = host;\n    this.port = port;';
+  if (src.includes(portNeedle) && !src.includes('this.port = port;')) {
+    src = src.replace(portNeedle, portFix);
+    changed = true;
+  }
+
+  // Reuse saved pairing — skip PIN on reconnect.
+  const connectNeedle = `            if (this.needPassword || this.needPin) {
+                this.status = PAIR_PIN_START;
+                this.sendNextRequest();
+                this.startHeartBeat();`;
+  const connectFix = `            if (this.needPassword || this.needPin) {
+                const saved = __winAirPlayLoadPairing(host, port);
+                if (saved?.credentials && __winAirPlayApplyPairing(this, saved)) {
+                    this.logLine?.('Using saved pairing for ' + host + ':' + port);
+                    this.status = PAIR_VERIFY_HAP_1;
+                } else if (saved?.auth_secret && __winAirPlayApplyPairing(this, saved)) {
+                    this.logLine?.('Using saved auth for ' + host + ':' + port);
+                    this.status = PAIR_VERIFY_1;
+                } else {
+                    this.status = PAIR_PIN_START;
+                }
+                this.sendNextRequest();
+                this.startHeartBeat();`;
+  if (src.includes(connectNeedle) && !src.includes('Using saved pairing')) {
+    src = src.replace(connectNeedle, connectFix);
+    changed = true;
+  }
+
+  const pinStartNeedle = `        case PAIR_PIN_START:
+            if (!this.transient) {
+                this.emit('need_password');
+            }`;
+  const pinStartFix = `        case PAIR_PIN_START:
+            if (!this.transient && !this.credentials) {
+                this.emit('need_password');
+            }`;
+  if (src.includes(pinStartNeedle) && !src.includes('!this.credentials')) {
+    src = src.replace(pinStartNeedle, pinStartFix);
+    changed = true;
+  }
+
+  const authSaveNeedle = `        case PAIR_PIN_SETUP_3:
+            this.status = PAIR_VERIFY_1;
+            this.authSecret = this.a;
+            break;`;
+  const authSaveFix = `        case PAIR_PIN_SETUP_3:
+            this.status = PAIR_VERIFY_1;
+            this.authSecret = this.a;
+            __winAirPlaySavePairing(this.hostip, this.port, { auth_secret: this.a });
+            break;`;
+  if (src.includes(authSaveNeedle) && !src.includes('__winAirPlaySavePairing')) {
+    src = src.replace(authSaveNeedle, authSaveFix);
+    changed = true;
+  }
+
+  const hapSaveNeedle = `            this.encryptedChannel = true;
+            this.status = SETUP_AP2_1;
+            break;
+        case SETUP_AP2_1:`;
+  const hapSaveFix = `            this.encryptedChannel = true;
+            this.status = SETUP_AP2_1;
+            __winAirPlaySavePairing(this.hostip, this.port, {
+                auth_secret: this.authSecret,
+                pairing_id: this.pairingId,
+                credentials: this.credentials ? this.credentials.toString() : null,
+                seed: this.seed ? this.seed.toString('hex') : null,
+                private_key: this.privateKey ? Buffer.from(this.privateKey).toString('hex') : null,
+            });
+            break;
+        case SETUP_AP2_1:`;
+  if (src.includes(hapSaveNeedle) && !src.includes('private_key: this.privateKey')) {
+    src = src.replace(hapSaveNeedle, hapSaveFix);
+    changed = true;
+  }
 
   if (changed) {
     fs.writeFileSync(file, src);
@@ -146,10 +315,46 @@ const audioOutTargets = [
 
 const resyncMethod = `
     /** win-airplay: anchor RTP clock when the first PCM frame is sent. */
-    resyncClock(_extraLatencyFrames) {
-        this.rtpTimeRef = Date.now();
+    resyncClock(extraLatencyFrames) {
+        const frames = Number(extraLatencyFrames ?? this.latencyFrames ?? process.env.WIN_AIRPLAY_LATENCY_FRAMES ?? 4410);
+        if (Number.isFinite(frames) && frames > 0) {
+            this.latencyFrames = frames;
+        }
+        const latencyMs = (this.latencyFrames / config_1.default.sampling_rate) * 1000;
+        this.rtpTimeRef = Date.now() - latencyMs;
         this.lastSeq = -1;
     }`;
+
+const udpServersTargets = [
+  path.join(distRoot, 'core', 'udpServers.js'),
+  path.join(distRoot, 'esm', 'core', 'udpServers.js'),
+];
+
+const controlSyncNeedle = `        packet.writeUInt32BE((0, numUtil_1.low32)(seq * config_1.default.frames_per_packet), 4);
+        const ntpTime = ntp_1.default.timestamp();
+        ntpTime.copy(packet, 8);
+        packet.writeUInt32BE((0, numUtil_1.low32)(seq * config_1.default.frames_per_packet + config_1.default.sampling_rate * 2), 16);`;
+
+const controlSyncFix = `        const nowRtp = (0, numUtil_1.low32)(seq * config_1.default.frames_per_packet + config_1.default.sampling_rate * 2);
+        const latency = Number(process.env.WIN_AIRPLAY_LATENCY_FRAMES || dev?.audioLatency || 4410);
+        const playRtp = (0, numUtil_1.low32)(nowRtp - latency);
+        packet.writeUInt32BE(playRtp, 4); // win-airplay: play point = nowRtp - latency (was ~2s off)
+        const ntpTime = ntp_1.default.timestamp();
+        ntpTime.copy(packet, 8);
+        packet.writeUInt32BE(nowRtp, 16);`;
+
+for (const file of udpServersTargets) {
+  if (!fs.existsSync(file)) continue;
+  let src = fs.readFileSync(file, 'utf8');
+  if (src.includes('win-airplay: play point')) continue;
+  if (!src.includes(controlSyncNeedle)) {
+    console.warn('patch-airplay-lib: unexpected udpServers format, skip', file);
+    continue;
+  }
+  src = src.replace(controlSyncNeedle, controlSyncFix);
+  fs.writeFileSync(file, src);
+  console.log('patch-airplay-lib: patched udpServers', file);
+}
 
 for (const file of audioOutTargets) {
   if (!fs.existsSync(file)) continue;
