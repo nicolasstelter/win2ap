@@ -12,7 +12,7 @@ Stream **Windows system audio** to AirPlay 2 receivers (Apple TV, HomePod, etc.)
 ## Setup
 
 ```powershell
-git clone https://github.com/YOUR_USER/win2ap.git
+git clone https://github.com/nicolasstelter/win2ap.git
 cd win2ap
 npm install
 dotnet publish src/WinAirPlay/WinAirPlay.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o release
