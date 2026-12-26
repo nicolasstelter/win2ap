@@ -22,7 +22,9 @@ Copy-Item scripts\* release\scripts\ -Force
 
 ## Usage
 
-Double-click `release\win2ap.exe` (or pin it to Start / sign-in) for the tray app — no terminal window.
+Double-click `release\win2ap.exe` for the tray app — no terminal window.
+
+Open **Settings…** from the tray menu for streaming quality, PC audio routing, mute, **Start with Windows**, **Show in taskbar**, firewall help, and the log file.
 
 CLI (from PowerShell or cmd):
 
@@ -36,19 +38,21 @@ cd release
 
 1. Right-click the tray icon → **Stream to…** → pick your Apple TV  
 2. Enter the 4-digit PIN shown on the TV (only needed once — pairing is saved under `%LOCALAPPDATA%\win2ap\pairings\`)  
-3. Keep **Mute PC speakers** unchecked if the TV stays silent  
+3. In **Settings…**, keep **Mute PC speakers** unchecked if the TV stays silent  
 
 Logs: `%LOCALAPPDATA%\win2ap\stream.log`  
 Settings: `%LOCALAPPDATA%\win2ap\settings.json`
 
 ### Streaming quality and delay
 
-Right-click the tray icon → **Streaming quality…**
+In **Settings…** → *Streaming quality*:
 
 - **Playback delay** (30–500 ms, default 80): tune lip-sync with TV video or add buffer on weak Wi‑Fi.
 - **Quality preset**: *Balanced* (default), *Responsive* (less buffering), or *Smooth* (more buffering).
 
 Changes apply when you **start or restart** streaming.
+
+The default **Balanced** preset is tuned for iPhone-like stability on typical home Wi‑Fi. To compare against an iPhone on the same receiver, see `specs/002-iphone-stream-stability/contracts/stability-benchmark.md`. Stream health episodes are written to `stream.log` as `[health] episode=…` lines.
 
 CLI overrides (one session only):
 

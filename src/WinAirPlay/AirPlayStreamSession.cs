@@ -31,6 +31,12 @@ internal sealed class AppSettings
     /// <summary>Playback scheduling lead in milliseconds (30–500).</summary>
     public int PlaybackDelayMs { get; set; } = StreamingProfileResolver.DefaultDelayMs;
 
+    /// <summary>Last successful user choice for sign-in launch (effective state: registry Run value).</summary>
+    public bool StartWithWindows { get; set; }
+
+    /// <summary>Show a taskbar button (in addition to the notification-area tray icon).</summary>
+    public bool ShowInTaskbar { get; set; }
+
     public static AppSettings Load()
     {
         try
@@ -38,7 +44,7 @@ internal sealed class AppSettings
             var path = AppPaths.SettingsFile;
             if (!File.Exists(path))
                 return new AppSettings();
-            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path)) ?? new AppSettings();
+            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), JsonOptions) ?? new AppSettings();
             settings.NormalizeStreamingPreferences();
             return settings;
         }
@@ -60,7 +66,27 @@ internal sealed class AppSettings
     {
         var path = AppPaths.SettingsFile;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));
+    }
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    internal void CopyFrom(AppSettings other)
+    {
+        LastReceiverHost = other.LastReceiverHost;
+        LastReceiverPort = other.LastReceiverPort;
+        LastReceiverName = other.LastReceiverName;
+        MuteLocalSpeakers = other.MuteLocalSpeakers;
+        RenderDeviceId = other.RenderDeviceId;
+        UseVirtualOutput = other.UseVirtualOutput;
+        StreamingQualityPreset = other.StreamingQualityPreset;
+        PlaybackDelayMs = other.PlaybackDelayMs;
+        StartWithWindows = other.StartWithWindows;
+        ShowInTaskbar = other.ShowInTaskbar;
     }
 }
 
@@ -76,6 +102,8 @@ internal enum StreamPhase
 internal sealed class AirPlayStreamSession : IAsyncDisposable
 {
     private const int PcmFrameBytes = 352 * 2 * 2;
+    private const int PcmQueueCapacity = 512;
+    private const int PcmWriteBatchFrames = 8;
 
     private Process? _node;
     private Process? _capture;
@@ -85,6 +113,12 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
     private MMDevice? _mutedDevice;
     private Channel<byte[]>? _audioQueue;
     private string? _savedDefaultRenderId;
+    private string? _sessionId;
+    private DateTimeOffset? _streamingSince;
+    private int _healthPcm;
+    private int _healthRtp;
+    private int _healthRecovered;
+    private int _healthDisconnect;
 
     public StreamPhase Phase { get; private set; } = StreamPhase.Idle;
     public string? ReceiverName { get; private set; }
@@ -122,7 +156,10 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         var appSettings = settings ?? AppSettings.Load();
         var profile = StreamingProfileResolver.Resolve(appSettings, profileOverrides);
         ActiveProfile = profile;
-        LogToFile($"--- session start {DateTime.Now:O} ---");
+        _sessionId = Guid.NewGuid().ToString("N")[..8];
+        _healthPcm = _healthRtp = _healthRecovered = _healthDisconnect = 0;
+        _streamingSince = null;
+        LogToFile($"--- session start {DateTime.Now:O} id={_sessionId} ---");
         LogToFile($"node={nodeExe} script={nodeScript} root={root}");
         LogToFile(profile.SummaryLine);
 
@@ -140,7 +177,7 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         _txtFile = Path.Combine(Path.GetTempPath(), $"win2ap-txt-{Guid.NewGuid():N}.json");
         await File.WriteAllTextAsync(_txtFile, JsonSerializer.Serialize(txt), ct);
 
-        _audioQueue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
+        _audioQueue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(PcmQueueCapacity)
         {
             FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true,
@@ -177,6 +214,11 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         _node.StartInfo.Environment["WIN2AP_LATENCY_MS"] = profile.PlaybackDelayMs.ToString();
         _node.StartInfo.Environment["WIN2AP_LATENCY_FRAMES"] = profile.LatencyFrames.ToString();
         _node.StartInfo.Environment["WIN2AP_RTP_BUFFER_PACKETS"] = profile.RtpBufferPackets.ToString();
+        _node.StartInfo.Environment["WIN2AP_STREAMING_PRESET"] = profile.QualityPreset;
+        _node.StartInfo.Environment["WIN2AP_STABILITY_ADAPT"] =
+            profile.QualityPreset.Equals("fidelity", StringComparison.OrdinalIgnoreCase) ? "0" : "1";
+        _node.StartInfo.Environment["WIN2AP_MAX_LATENCY_FRAMES"] =
+            StreamingProfileResolver.DelayMsToLatencyFrames(StreamingProfileResolver.MaxDelayMs).ToString();
         _node.StartInfo.Environment["WIN2AP_DEBUG"] = "1";
         _node.StartInfo.Environment["NODE_NO_READLINE"] = "1";
 
@@ -184,6 +226,7 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         {
             if (e.Data is null) return;
             LogToFile(e.Data);
+            TrackHealthLine(e.Data);
             if (ShouldShowInTray(e.Data))
                 Log(e.Data);
             if (e.Data.Contains("PCM_READY", StringComparison.Ordinal))
@@ -193,8 +236,30 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
             if (IsAirPlayReadyLine(e.Data))
                 readySignal.TrySetResult(true);
             if (e.Data.Contains("pair_failed", StringComparison.Ordinal) ||
-                e.Data.Contains("stopped", StringComparison.Ordinal))
+                e.Data.Contains("episode=give_up", StringComparison.Ordinal))
+            {
+                Log("AirPlay session ended — pairing failed or too many reconnect attempts.");
                 SetPhase(StreamPhase.Error);
+                _cts?.Cancel();
+            }
+            else if (e.Data.Contains("episode=reconnecting", StringComparison.Ordinal))
+            {
+                Log("AirPlay link lost — reconnecting…");
+            }
+            else if (e.Data.Contains("episode=stability_tier", StringComparison.Ordinal))
+            {
+                var detail = e.Data.Contains("detail=", StringComparison.Ordinal)
+                    ? e.Data[(e.Data.IndexOf("detail=", StringComparison.Ordinal) + 7)..].Trim()
+                    : e.Data;
+                Log(detail.Contains("tier=2", StringComparison.Ordinal)
+                    ? "Stability: maximum buffer boost active."
+                    : "Stability: boosting buffers for link stress…");
+            }
+            else if (e.Data.Contains("episode=recovered", StringComparison.Ordinal) &&
+                     e.Data.Contains("reconnect", StringComparison.OrdinalIgnoreCase))
+            {
+                Log("AirPlay connection restored.");
+            }
         };
         _node.Exited += (_, _) =>
         {
@@ -248,6 +313,7 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         _ = PumpAudioToNodeAsync(pcmPort, ct);
 
         SetPhase(StreamPhase.Streaming);
+        _streamingSince = DateTimeOffset.Now;
         Log("Streaming PC audio to Apple TV.");
 
         if (muteLocal)
@@ -327,26 +393,55 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
             return;
 
         long framesPumped = 0;
-        try
+        var batchBuffer = new byte[PcmFrameBytes * PcmWriteBatchFrames];
+        var pcmRetries = 0;
+        while (!ct.IsCancellationRequested)
         {
-            using var client = new TcpClient();
-            await client.ConnectAsync(IPAddress.Loopback, pcmPort, ct);
-            await using var stream = client.GetStream();
-            Log($"Connected PCM stream to sender (port {pcmPort}).");
-
-            await foreach (var frame in _audioQueue.Reader.ReadAllAsync(ct))
+            try
             {
-                await stream.WriteAsync(frame, ct);
-                framesPumped++;
-                if (framesPumped == 1)
-                    Log("Piping audio to AirPlay sender…");
+                using var client = new TcpClient();
+                client.NoDelay = true;
+                await client.ConnectAsync(IPAddress.Loopback, pcmPort, ct);
+                await using var stream = client.GetStream();
+                pcmRetries = 0;
+                Log($"Connected PCM stream to sender (port {pcmPort}).");
+
+                var batchLen = 0;
+                await foreach (var frame in _audioQueue.Reader.ReadAllAsync(ct))
+                {
+                    Buffer.BlockCopy(frame, 0, batchBuffer, batchLen, PcmFrameBytes);
+                    batchLen += PcmFrameBytes;
+                    framesPumped++;
+                    if (framesPumped == 1)
+                        Log("Piping audio to AirPlay sender…");
+
+                    if (batchLen < batchBuffer.Length)
+                        continue;
+
+                    await stream.WriteAsync(batchBuffer.AsMemory(0, batchLen), ct);
+                    batchLen = 0;
+                }
+
+                if (batchLen > 0)
+                    await stream.WriteAsync(batchBuffer.AsMemory(0, batchLen), ct);
+                break;
             }
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            Log($"PCM stream error: {ex.Message}");
-            SetPhase(StreamPhase.Error);
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (Exception ex) when (Phase is StreamPhase.Streaming && pcmRetries < 12)
+            {
+                pcmRetries++;
+                Log($"PCM link interrupted ({ex.Message}) — retry {pcmRetries}/12…");
+                await Task.Delay(TimeSpan.FromMilliseconds(500 * pcmRetries), ct);
+            }
+            catch (Exception ex)
+            {
+                Log($"PCM stream error: {ex.Message}");
+                SetPhase(StreamPhase.Error);
+                break;
+            }
         }
     }
 
@@ -379,11 +474,30 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
             return;
 
         SetPhase(StreamPhase.Stopping);
+        WriteSessionSummary();
         _cts?.Cancel();
         _audioQueue?.Writer.TryComplete();
 
         try { if (_capture is { HasExited: false }) _capture.Kill(true); } catch { }
         try { if (_node is { HasExited: false }) _node.Kill(true); } catch { }
+        try
+        {
+            if (_capture is { HasExited: false })
+            {
+                using var capTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await _capture.WaitForExitAsync(capTimeout.Token);
+            }
+        }
+        catch { /* best effort */ }
+        try
+        {
+            if (_node is { HasExited: false })
+            {
+                using var nodeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await _node.WaitForExitAsync(nodeTimeout.Token);
+            }
+        }
+        catch { /* best effort */ }
 
         RestoreLocalSpeakers();
         RestoreDefaultRenderDevice();
@@ -393,9 +507,37 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         _node = null;
         _capture = null;
         _audioQueue = null;
+        _streamingSince = null;
+        _sessionId = null;
         SetPhase(StreamPhase.Idle);
         Log("Stopped.");
         await Task.CompletedTask;
+    }
+
+    private void TrackHealthLine(string line)
+    {
+        if (!line.StartsWith("[health]", StringComparison.Ordinal))
+            return;
+
+        if (line.Contains("episode=pcm_backpressure", StringComparison.Ordinal))
+            _healthPcm++;
+        else if (line.Contains("episode=rtp_backpressure", StringComparison.Ordinal))
+            _healthRtp++;
+        else if (line.Contains("episode=recovered", StringComparison.Ordinal))
+            _healthRecovered++;
+        else if (line.Contains("episode=disconnect", StringComparison.Ordinal))
+            _healthDisconnect++;
+    }
+
+    private void WriteSessionSummary()
+    {
+        var durationSec = _streamingSince is { } start
+            ? (int)Math.Max(0, (DateTimeOffset.Now - start).TotalSeconds)
+            : 0;
+        var profile = ActiveProfile?.SummaryLine ?? "stream profile: (unknown)";
+        LogToFile(
+            $"session summary: duration={durationSec}s health_pcm={_healthPcm} health_rtp={_healthRtp} " +
+            $"health_recovered={_healthRecovered} health_disconnect={_healthDisconnect} {profile}");
     }
 
     public async ValueTask DisposeAsync() => await StopAsync();
@@ -493,6 +635,12 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
     }
 
     private static bool ShouldShowInTray(string line) =>
+        (line.StartsWith("[health]", StringComparison.Ordinal) &&
+         (line.Contains("episode=recovered", StringComparison.Ordinal) ||
+          line.Contains("episode=reconnecting", StringComparison.Ordinal) ||
+          line.Contains("episode=stability_tier", StringComparison.Ordinal) ||
+          line.Contains("episode=disconnect", StringComparison.Ordinal) ||
+          line.Contains("episode=give_up", StringComparison.Ordinal))) ||
         line.StartsWith("[stats]", StringComparison.Ordinal) ||
         line.StartsWith("[debug] audio packet send stats", StringComparison.Ordinal) ||
         line.Contains("pre-buffer ready", StringComparison.OrdinalIgnoreCase) ||

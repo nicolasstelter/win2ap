@@ -319,6 +319,25 @@ for (const file of airtunesTargets) {
   }
 }
 
+const cbufHelper = `
+function __win2apLowLatencyCbuf() {
+    const preset = String(process.env.WIN2AP_STREAMING_PRESET || 'balanced').toLowerCase();
+    if (process.env.WIN2AP_LOW_LATENCY_CBUF === '1')
+        return true;
+    return preset === 'fidelity';
+}
+`;
+
+const cbufFillBlock = `        const __win2apFillAt = __win2apLowLatencyCbuf()
+            ? this.packetSize * 2
+            : Math.max(this.packetSize * 4, this.maxSize / 2); // win2ap stability
+        if (this.status === FILLING && this.currentSize >= __win2apFillAt) {`;
+
+const cbufDrainBlock = `            const __win2apDrainBelow = __win2apLowLatencyCbuf()
+                ? this.packetSize * 4
+                : this.maxSize / 2; // win2ap stability
+            if (this.status === DRAINING && this.currentSize < __win2apDrainBelow) {`;
+
 for (const file of circularTargets) {
   if (!fs.existsSync(file)) continue;
   let src = fs.readFileSync(file, 'utf8');
@@ -330,18 +349,41 @@ for (const file of circularTargets) {
     changed = true;
   }
 
-  const playNeedle = 'if (this.status === FILLING && this.currentSize > this.maxSize / 2) {';
-  const playLow = 'if (this.status === FILLING && this.currentSize >= this.packetSize * 2) { // win2ap low-latency';
-  if (src.includes(playNeedle)) {
-    src = src.replace(playNeedle, playLow);
+  if (!src.includes('function __win2apLowLatencyCbuf')) {
+    const marker = 'Object.defineProperty(exports, "__esModule", { value: true });';
+    if (src.includes(marker)) {
+      src = src.replace(marker, marker + cbufHelper);
+      changed = true;
+    }
+  }
+
+  const fillPatterns = [
+    'if (this.status === FILLING && this.currentSize > this.maxSize / 2) {',
+    'if (this.status === FILLING && this.currentSize >= this.packetSize * 2) { // win2ap low-latency',
+    /if \(this\.status === FILLING && this\.currentSize >= __win2apFillAt\) \{[\s\S]*?\/\/ win2ap stability\n        if \(this\.status === FILLING && this\.currentSize >= __win2apFillAt\) \{/,
+  ];
+  if (src.includes('__win2apFillAt')) {
+    // already patched with stability block — skip duplicate
+  } else if (src.includes(fillPatterns[0])) {
+    src = src.replace(fillPatterns[0], cbufFillBlock);
+    changed = true;
+  } else if (src.includes(fillPatterns[1])) {
+    src = src.replace(fillPatterns[1], cbufFillBlock);
     changed = true;
   }
 
-  const drainNeedle = 'if (this.status === DRAINING && this.currentSize < this.maxSize / 2) {';
-  const drainLow = 'if (this.status === DRAINING && this.currentSize < this.packetSize * 4) { // win2ap low-latency';
-  if (src.includes(drainNeedle)) {
-    src = src.replace(drainNeedle, drainLow);
-    changed = true;
+  const drainPatterns = [
+    'if (this.status === DRAINING && this.currentSize < this.maxSize / 2) {',
+    'if (this.status === DRAINING && this.currentSize < this.packetSize * 4) { // win2ap low-latency',
+  ];
+  if (!src.includes('__win2apDrainBelow')) {
+    if (src.includes(drainPatterns[0])) {
+      src = src.replace(drainPatterns[0], cbufDrainBlock);
+      changed = true;
+    } else if (src.includes(drainPatterns[1])) {
+      src = src.replace(drainPatterns[1], cbufDrainBlock);
+      changed = true;
+    }
   }
 
   if (changed) {

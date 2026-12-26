@@ -8,6 +8,9 @@ internal static class Program
         // No args → tray app. Pass subcommands for CLI (stream, discover, …).
         if (args.Length == 0)
         {
+            if (!SingleInstance.TryAcquire())
+                return 0;
+
             ApplicationConfiguration.Initialize();
             Application.Run(new TrayApplicationContext());
             return 0;

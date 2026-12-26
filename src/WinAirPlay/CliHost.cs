@@ -74,7 +74,7 @@ Usage:
 
 Notes:
   • PC and receiver must be on the same Wi‑Fi/LAN.
-  • Streaming quality and delay: tray icon → Streaming quality… (saved in settings.json).
+  • Settings (quality, delay, audio, startup): tray icon → Settings… (saved in settings.json).
   • Per-run overrides: --delay-ms (30–500) and --quality (balanced | fidelity | stable).
   • Precedence: CLI flags → WIN2AP_* env → saved settings → defaults (80 ms, balanced).
   • If handshake succeeds but you hear nothing, run the firewall command (admin).

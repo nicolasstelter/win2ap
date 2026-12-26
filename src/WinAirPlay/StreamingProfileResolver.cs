@@ -103,12 +103,17 @@ internal static class StreamingProfileResolver
             _ => "balanced",
         };
 
+    private const int MaxRtpBufferPackets = 260;
+
     private static (int prebuffer, int rtpPackets) PresetBuffers(string preset, int msPackets) =>
         preset switch
         {
-            "stable" => (2, Math.Max(12, msPackets * 2)),
+            // Responsive — minimal buffering; best on a strong LAN.
             "fidelity" => (1, msPackets),
-            _ => (1, msPackets),
+            // Smooth — extra headroom for weak Wi‑Fi (up to upstream ~2.1s ring).
+            "stable" => (6, Math.Clamp(Math.Max(64, msPackets * 4), msPackets, MaxRtpBufferPackets)),
+            // Balanced — deeper RTP ring for link survival (~120–180+ packets typical).
+            _ => (6, Math.Clamp(Math.Max(120, msPackets + 80), msPackets, MaxRtpBufferPackets)),
         };
 
     private static int MsToPackets(int delayMs) =>
