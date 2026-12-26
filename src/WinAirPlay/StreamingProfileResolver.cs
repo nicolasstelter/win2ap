@@ -34,7 +34,11 @@ internal static class StreamingProfileResolver
     private const int FrameSamples = 352;
     public const int MinDelayMs = 30;
     public const int MaxDelayMs = 500;
+    /// <summary>UI / buffer sizing anchor (ms).</summary>
     public const int DefaultDelayMs = 80;
+
+    /// <summary>Legacy tuned RTP scheduling lead paired with <see cref="DefaultDelayMs"/> (~100ms on-wire).</summary>
+    public const int DefaultLatencyFrames = 4410;
 
     private static readonly HashSet<string> ValidPresets = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -55,21 +59,7 @@ internal static class StreamingProfileResolver
 
         var msPackets = MsToPackets(delayMs);
         var (prebuffer, rtpPackets) = PresetBuffers(preset, msPackets);
-
-        if (TryEnvInt("WIN2AP_PREBUFFER_FRAMES", out var envPrebuffer) && envPrebuffer >= 1)
-            prebuffer = envPrebuffer;
-
-        if (TryEnvInt("WIN2AP_RTP_BUFFER_PACKETS", out var envRtp) && envRtp >= 4)
-            rtpPackets = envRtp;
-
-        var latencyFrames = DelayMsToFrames(delayMs);
-        if (delaySource != OverrideSource.Cli &&
-            TryEnvInt("WIN2AP_LATENCY_FRAMES", out var envFrames) && envFrames > 0)
-        {
-            latencyFrames = envFrames;
-            if (!TryEnvInt("WIN2AP_LATENCY_MS", out _))
-                delayMs = FramesToDelayMs(envFrames);
-        }
+        var latencyFrames = DelayMsToLatencyFrames(delayMs);
 
         return new EffectiveStreamProfile
         {
@@ -88,9 +78,6 @@ internal static class StreamingProfileResolver
         if (cli?.DelayMs is { } cliDelay && IsValidDelay(cliDelay))
             return (cliDelay, OverrideSource.Cli);
 
-        if (TryEnvInt("WIN2AP_LATENCY_MS", out var envMs) && IsValidDelay(envMs))
-            return (envMs, OverrideSource.Environment);
-
         if (IsValidDelay(settings.PlaybackDelayMs))
             return (settings.PlaybackDelayMs, OverrideSource.Settings);
 
@@ -101,10 +88,6 @@ internal static class StreamingProfileResolver
     {
         if (!string.IsNullOrWhiteSpace(cli?.QualityPreset) && IsValidPreset(cli.QualityPreset))
             return (cli.QualityPreset.ToLowerInvariant(), OverrideSource.Cli);
-
-        var envPreset = Environment.GetEnvironmentVariable("WIN2AP_QUALITY_PRESET");
-        if (!string.IsNullOrWhiteSpace(envPreset) && IsValidPreset(envPreset))
-            return (envPreset.ToLowerInvariant(), OverrideSource.Environment);
 
         if (IsValidPreset(settings.StreamingQualityPreset))
             return (settings.StreamingQualityPreset.ToLowerInvariant(), OverrideSource.Settings);
@@ -123,7 +106,7 @@ internal static class StreamingProfileResolver
     private static (int prebuffer, int rtpPackets) PresetBuffers(string preset, int msPackets) =>
         preset switch
         {
-            "stable" => (4, Math.Max(12, msPackets * 2)),
+            "stable" => (2, Math.Max(12, msPackets * 2)),
             "fidelity" => (1, msPackets),
             _ => (1, msPackets),
         };
@@ -131,16 +114,7 @@ internal static class StreamingProfileResolver
     private static int MsToPackets(int delayMs) =>
         Math.Max(4, (int)Math.Ceiling(delayMs / 1000.0 * SampleRate / FrameSamples));
 
-    public static int DelayMsToFrames(int delayMs) =>
-        (int)Math.Round(delayMs / 1000.0 * SampleRate);
-
-    private static int FramesToDelayMs(int frames) =>
-        (int)Math.Round(frames / (double)SampleRate * 1000.0);
-
-    private static bool TryEnvInt(string name, out int value)
-    {
-        value = 0;
-        var raw = Environment.GetEnvironmentVariable(name);
-        return !string.IsNullOrWhiteSpace(raw) && int.TryParse(raw, out value);
-    }
+    /// <summary>Maps UI delay ms to RTP frame lead using the historical 80ms ↔ 4410 frames tuning.</summary>
+    public static int DelayMsToLatencyFrames(int delayMs) =>
+        (int)Math.Round(delayMs * (DefaultLatencyFrames / (double)DefaultDelayMs));
 }

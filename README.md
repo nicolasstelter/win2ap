@@ -52,7 +52,7 @@ CLI overrides (one session only):
 .\win2ap.exe stream 192.168.1.10 --delay-ms 120 --quality stable
 ```
 
-**Precedence**: CLI flags → `WIN2AP_*` environment variables → saved settings → defaults.
+**Precedence**: CLI flags → saved settings (`settings.json`) → defaults (80 ms / balanced, RTP lead 4410 frames). Tray changes are not overridden by leftover `WIN2AP_*` variables in your shell profile.
 
 ### Advanced tuning (optional)
 
