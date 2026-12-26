@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Allow an AirPlay receiver to send timing/control UDP back to WinAirPlay.
+    Allow an AirPlay receiver to send timing/control UDP back to win2ap.
 
 .PARAMETER ReceiverAddress
     IPv4 of the AirPlay receiver (Apple TV, HomePod, Pi, …).
@@ -8,7 +8,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$ReceiverAddress,
-    [string]$RuleName = "WinAirPlay-AirPlay-inbound-UDP"
+    [string]$RuleName = "win2ap-AirPlay-inbound-UDP"
 )
 
 $admin = ([Security.Principal.WindowsPrincipal] `
@@ -24,7 +24,7 @@ if (-not $admin) {
 Remove-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
 New-NetFirewallRule `
     -DisplayName $RuleName `
-    -Description "Lets the AirPlay receiver reach WinAirPlay RAOP timing/control UDP ports (required for playback)." `
+    -Description "Lets the AirPlay receiver reach win2ap RAOP timing/control UDP ports (required for playback)." `
     -Direction Inbound -Action Allow -Protocol UDP `
     -RemoteAddress $ReceiverAddress -Profile Any | Out-Null
 

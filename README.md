@@ -24,27 +24,49 @@ Copy-Item scripts\* release\scripts\ -Force
 
 ```powershell
 cd release
-.\win-airplay.exe              # system tray app
-.\win-airplay.exe discover       # scan for receivers
-.\win-airplay.exe stream --pick  # CLI stream with picker
-.\win-airplay.exe firewall <ip>  # fix Windows UDP firewall (admin)
+.\win2ap.exe              # system tray app
+.\win2ap.exe discover       # scan for receivers
+.\win2ap.exe stream --pick  # CLI stream with picker
+.\win2ap.exe firewall <ip>  # fix Windows UDP firewall (admin)
 ```
 
 1. Right-click the tray icon → **Stream to…** → pick your Apple TV  
-2. Enter the 4-digit PIN shown on the TV (only needed once — pairing is saved under `%LOCALAPPDATA%\WinAirPlay\pairings\`)  
+2. Enter the 4-digit PIN shown on the TV (only needed once — pairing is saved under `%LOCALAPPDATA%\win2ap\pairings\`)  
 3. Keep **Mute PC speakers** unchecked if the TV stays silent  
 
-Logs: `%LOCALAPPDATA%\WinAirPlay\stream.log`
+Logs: `%LOCALAPPDATA%\win2ap\stream.log`  
+Settings: `%LOCALAPPDATA%\win2ap\settings.json`
 
-### Low latency (optional)
+### Streaming quality and delay
+
+Right-click the tray icon → **Streaming quality…**
+
+- **Playback delay** (30–500 ms, default 80): tune lip-sync with TV video or add buffer on weak Wi‑Fi.
+- **Quality preset**: *Balanced* (default), *Responsive* (less buffering), or *Smooth* (more buffering).
+
+Changes apply when you **start or restart** streaming.
+
+CLI overrides (one session only):
 
 ```powershell
-$env:WIN_AIRPLAY_LATENCY_MS = "80"
-$env:WIN_AIRPLAY_LATENCY_FRAMES = "4410"
-$env:WIN_AIRPLAY_PREBUFFER_FRAMES = "1"
-.\win-airplay.exe
+.\win2ap.exe stream 192.168.1.10 --delay-ms 120 --quality stable
+```
+
+**Precedence**: CLI flags → `WIN2AP_*` environment variables → saved settings → defaults.
+
+### Advanced tuning (optional)
+
+```powershell
+$env:WIN2AP_LATENCY_MS = "80"
+$env:WIN2AP_LATENCY_FRAMES = "3528"
+$env:WIN2AP_PREBUFFER_FRAMES = "1"
+$env:WIN2AP_QUALITY_PRESET = "balanced"
+.\win2ap.exe
 ```
 
 ## License
 
-MIT. Uses [TuneBladePi.Core](https://github.com/guinic/TuneBladePi) (vendored) and [@lox-audioserver/node-airplay-sender](https://github.com/lox-audioserver/node-airplay-sender).
+[MIT](LICENSE) for win2ap’s own code. Third-party components (including
+**AGPL-3.0** for [@lox-audioserver/node-airplay-sender](https://github.com/lox-audioserver/node-airplay-sender))
+are listed in [NOTICE](NOTICE). Uses vendored
+[TuneBladePi.Core](https://github.com/guinic/TuneBladePi) for discovery and capture.

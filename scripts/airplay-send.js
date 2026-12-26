@@ -17,18 +17,20 @@ if (args.length < 1) {
 
 const host = args[0];
 let port = 7000;
-let pin = process.env.WIN_AIRPLAY_PIN || null;
-let name = 'WinAirPlay';
+let pin = process.env.WIN2AP_PIN || null;
+let name = 'win2ap';
 let txt = [];
 let debug = true;
 
 const PCM_FRAME_BYTES = 352 * 2 * 2;
-const PREBUFFER_FRAMES = Math.max(1, Number(process.env.WIN_AIRPLAY_PREBUFFER_FRAMES || 1));
+const PREBUFFER_FRAMES = Math.max(1, Number(process.env.WIN2AP_PREBUFFER_FRAMES || 1));
 const PREBUFFER_BYTES = PCM_FRAME_BYTES * PREBUFFER_FRAMES;
-const PCM_PORT = Number(process.env.WIN_AIRPLAY_PCM_PORT || 0);
-const LATENCY_MS = Number(process.env.WIN_AIRPLAY_LATENCY_MS || 80);
-const LATENCY_FRAMES = Number(process.env.WIN_AIRPLAY_LATENCY_FRAMES || 4410);
-const PACKETS_IN_BUFFER = Math.max(4, Math.ceil((LATENCY_MS / 1000) * 44100 / 352));
+const PCM_PORT = Number(process.env.WIN2AP_PCM_PORT || 0);
+const LATENCY_MS = Number(process.env.WIN2AP_LATENCY_MS || 80);
+const LATENCY_FRAMES = Number(process.env.WIN2AP_LATENCY_FRAMES || 4410);
+const msPackets = Math.max(4, Math.ceil((LATENCY_MS / 1000) * 44100 / 352));
+const envRtpPackets = Number(process.env.WIN2AP_RTP_BUFFER_PACKETS || 0);
+const PACKETS_IN_BUFFER = envRtpPackets >= 4 ? envRtpPackets : msPackets;
 const STREAM_FLUSH_MS = 20;
 let playbackClockSynced = false;
 
@@ -69,8 +71,8 @@ for (let i = 1; i < args.length; i++) {
   } else if (!Number.isNaN(Number(args[i]))) port = Number(args[i]);
 }
 
-if (process.env.WIN_AIRPLAY_TXT) {
-  try { txt = JSON.parse(process.env.WIN_AIRPLAY_TXT); } catch { /* ignore */ }
+if (process.env.WIN2AP_TXT) {
+  try { txt = JSON.parse(process.env.WIN2AP_TXT); } catch { /* ignore */ }
 }
 
 txt = normalizeTxt(txt);
@@ -97,7 +99,7 @@ function submitPin(code) {
 }
 
 function startPinServer() {
-  const listenPort = Number(process.env.WIN_AIRPLAY_PIN_PORT || 0);
+  const listenPort = Number(process.env.WIN2AP_PIN_PORT || 0);
   if (!listenPort) return;
 
   const pinServer = net.createServer((sock) => {

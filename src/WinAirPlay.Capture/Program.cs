@@ -16,7 +16,7 @@ Console.CancelKeyPress += (_, e) =>
     cts.Cancel();
 };
 
-var renderDeviceId = Environment.GetEnvironmentVariable("WIN_AIRPLAY_RENDER_DEVICE");
+var renderDeviceId = Environment.GetEnvironmentVariable("WIN2AP_RENDER_DEVICE");
 if (string.IsNullOrWhiteSpace(renderDeviceId))
     renderDeviceId = null;
 

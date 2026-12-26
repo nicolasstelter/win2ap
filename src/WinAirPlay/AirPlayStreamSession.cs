@@ -20,6 +20,17 @@ internal sealed class AppSettings
     /// <summary>WASAPI render endpoint id to capture, or null for the system default.</summary>
     public string? RenderDeviceId { get; set; }
 
+    /// <summary>
+    /// Route all PC audio through a virtual cable output (VB-Audio CABLE Input) while streaming.
+    /// </summary>
+    public bool UseVirtualOutput { get; set; } = true;
+
+    /// <summary>balanced | fidelity | stable</summary>
+    public string StreamingQualityPreset { get; set; } = "balanced";
+
+    /// <summary>Playback scheduling lead in milliseconds (30–500).</summary>
+    public int PlaybackDelayMs { get; set; } = StreamingProfileResolver.DefaultDelayMs;
+
     public static AppSettings Load()
     {
         try
@@ -27,12 +38,22 @@ internal sealed class AppSettings
             var path = AppPaths.SettingsFile;
             if (!File.Exists(path))
                 return new AppSettings();
-            return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path)) ?? new AppSettings();
+            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path)) ?? new AppSettings();
+            settings.NormalizeStreamingPreferences();
+            return settings;
         }
         catch
         {
             return new AppSettings();
         }
+    }
+
+    internal void NormalizeStreamingPreferences()
+    {
+        if (!StreamingProfileResolver.IsValidPreset(StreamingQualityPreset))
+            StreamingQualityPreset = "balanced";
+        if (!StreamingProfileResolver.IsValidDelay(PlaybackDelayMs))
+            PlaybackDelayMs = StreamingProfileResolver.DefaultDelayMs;
     }
 
     public void Save()
@@ -63,6 +84,7 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
     private bool _localMuted;
     private MMDevice? _mutedDevice;
     private Channel<byte[]>? _audioQueue;
+    private string? _savedDefaultRenderId;
 
     public StreamPhase Phase { get; private set; } = StreamPhase.Idle;
     public string? ReceiverName { get; private set; }
@@ -74,26 +96,35 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
 
     public bool IsActive => Phase is StreamPhase.Pairing or StreamPhase.Streaming;
 
+    public EffectiveStreamProfile? ActiveProfile { get; private set; }
+
     public async Task StartAsync(
         string host,
         int port,
         string? pin,
         string name,
         bool muteLocal,
+        bool useVirtualOutput,
         string? renderDeviceId,
-        CancellationToken externalCt)
+        CancellationToken externalCt,
+        AppSettings? settings = null,
+        StreamProfileOverrides? profileOverrides = null)
     {
         if (IsActive)
             throw new InvalidOperationException("Already streaming.");
 
         if (!AppPaths.TryResolveStreamPaths(out var root, out var nodeScript, out var captureExe))
             throw new FileNotFoundException(
-                "Missing airplay-send.js, win-airplay-capture.exe, or node_modules. " +
+                "Missing airplay-send.js, win2ap-capture.exe, or node_modules. " +
                 "Run from publish-fix4 or install npm dependencies in the repo.");
 
         var nodeExe = AppPaths.ResolveNodeExe();
+        var appSettings = settings ?? AppSettings.Load();
+        var profile = StreamingProfileResolver.Resolve(appSettings, profileOverrides);
+        ActiveProfile = profile;
         LogToFile($"--- session start {DateTime.Now:O} ---");
         LogToFile($"node={nodeExe} script={nodeScript} root={root}");
+        LogToFile(profile.SummaryLine);
 
         ReceiverHost = host;
         ReceiverName = name;
@@ -106,7 +137,7 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         if (txt.Count == 0)
             Log("Warning: no mDNS TXT records — discovery may have failed.");
 
-        _txtFile = Path.Combine(Path.GetTempPath(), $"win-airplay-txt-{Guid.NewGuid():N}.json");
+        _txtFile = Path.Combine(Path.GetTempPath(), $"win2ap-txt-{Guid.NewGuid():N}.json");
         await File.WriteAllTextAsync(_txtFile, JsonSerializer.Serialize(txt), ct);
 
         _audioQueue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
@@ -139,13 +170,14 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
             EnableRaisingEvents = true,
         };
         Directory.CreateDirectory(AppPaths.PairingsDir);
-        _node.StartInfo.Environment["WIN_AIRPLAY_PAIRING_DIR"] = AppPaths.PairingsDir;
-        _node.StartInfo.Environment["WIN_AIRPLAY_PIN_PORT"] = pinPort.ToString();
-        _node.StartInfo.Environment["WIN_AIRPLAY_PCM_PORT"] = pcmPort.ToString();
-        _node.StartInfo.Environment["WIN_AIRPLAY_PREBUFFER_FRAMES"] = "1";
-        _node.StartInfo.Environment["WIN_AIRPLAY_LATENCY_MS"] = "80";
-        _node.StartInfo.Environment["WIN_AIRPLAY_LATENCY_FRAMES"] = "4410";
-        _node.StartInfo.Environment["WIN_AIRPLAY_DEBUG"] = "1";
+        _node.StartInfo.Environment["WIN2AP_PAIRING_DIR"] = AppPaths.PairingsDir;
+        _node.StartInfo.Environment["WIN2AP_PIN_PORT"] = pinPort.ToString();
+        _node.StartInfo.Environment["WIN2AP_PCM_PORT"] = pcmPort.ToString();
+        _node.StartInfo.Environment["WIN2AP_PREBUFFER_FRAMES"] = profile.PrebufferFrames.ToString();
+        _node.StartInfo.Environment["WIN2AP_LATENCY_MS"] = profile.PlaybackDelayMs.ToString();
+        _node.StartInfo.Environment["WIN2AP_LATENCY_FRAMES"] = profile.LatencyFrames.ToString();
+        _node.StartInfo.Environment["WIN2AP_RTP_BUFFER_PACKETS"] = profile.RtpBufferPackets.ToString();
+        _node.StartInfo.Environment["WIN2AP_DEBUG"] = "1";
         _node.StartInfo.Environment["NODE_NO_READLINE"] = "1";
 
         _node.ErrorDataReceived += (_, e) =>
@@ -176,11 +208,6 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         _node.BeginErrorReadLine();
         Log($"Connecting to {name} ({host}:{port})…");
 
-        // Pair first — don't capture or pipe PCM until AirPlay is ready (avoids flooding).
-        using var pcmReadyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        using var pcmReadyLinked = CancellationTokenSource.CreateLinkedTokenSource(ct, pcmReadyTimeout.Token);
-        await pcmReady.Task.WaitAsync(pcmReadyLinked.Token);
-
         if (pin is null)
         {
             _ = Task.Run(async () =>
@@ -196,13 +223,28 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
             }, ct);
         }
 
+        // Sender must open its PCM TCP server before we pipe audio (emits PCM_READY on stderr).
+        try
+        {
+            using var pcmReadyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var pcmReadyLinked = CancellationTokenSource.CreateLinkedTokenSource(ct, pcmReadyTimeout.Token);
+            await pcmReady.Task.WaitAsync(pcmReadyLinked.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new InvalidOperationException(
+                "AirPlay sender did not become ready (missing PCM_READY). Rebuild win2ap from the repo root " +
+                "(dotnet publish …) and ensure npm install completed.");
+        }
+
         using var pairingTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         using var readyLinked = CancellationTokenSource.CreateLinkedTokenSource(ct, pairingTimeout.Token);
         await readySignal.Task.WaitAsync(readyLinked.Token);
 
+        var captureDeviceId = ResolveCaptureDeviceId(useVirtualOutput, renderDeviceId);
         Log("AirPlay paired — starting audio capture.");
-        Log(DescribeCaptureSource(renderDeviceId));
-        StartCaptureProcess(captureExe, renderDeviceId, ct);
+        Log(DescribeCaptureSource(captureDeviceId));
+        StartCaptureProcess(captureExe, captureDeviceId, ct);
         _ = PumpAudioToNodeAsync(pcmPort, ct);
 
         SetPhase(StreamPhase.Streaming);
@@ -236,7 +278,7 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
             EnableRaisingEvents = true,
         };
         if (!string.IsNullOrWhiteSpace(renderDeviceId))
-            _capture.StartInfo.Environment["WIN_AIRPLAY_RENDER_DEVICE"] = renderDeviceId;
+            _capture.StartInfo.Environment["WIN2AP_RENDER_DEVICE"] = renderDeviceId;
         _capture.ErrorDataReceived += (_, e) =>
         {
             if (e.Data is null) return;
@@ -313,7 +355,7 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         if (_node is null || string.IsNullOrWhiteSpace(pin))
             return;
 
-        var port = int.TryParse(_node.StartInfo.Environment["WIN_AIRPLAY_PIN_PORT"], out var p) ? p : 0;
+        var port = int.TryParse(_node.StartInfo.Environment["WIN2AP_PIN_PORT"], out var p) ? p : 0;
         if (port <= 0)
             return;
 
@@ -344,6 +386,7 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         try { if (_node is { HasExited: false }) _node.Kill(true); } catch { }
 
         RestoreLocalSpeakers();
+        RestoreDefaultRenderDevice();
 
         try { if (_txtFile is not null) File.Delete(_txtFile); } catch { }
         _txtFile = null;
@@ -394,6 +437,39 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
     private static bool IsAirPlayReadyLine(string line) =>
         string.Equals(line, "READY", StringComparison.Ordinal) ||
         line.Contains("Connected — streaming", StringComparison.Ordinal);
+
+    private string? ResolveCaptureDeviceId(bool useVirtualOutput, string? renderDeviceId)
+    {
+        if (useVirtualOutput)
+        {
+            var cable = VirtualOutput.FindVirtualCable()
+                ?? throw new InvalidOperationException(
+                    "Virtual output device not found. Install VB-Audio Virtual Cable, then reboot or replug audio.");
+
+            _savedDefaultRenderId = DefaultAudioDevice.GetDefaultRenderId();
+            if (DefaultAudioDevice.TrySetDefaultRender(cable.Id, out var switchError))
+                Log($"Windows output set to {cable.Name} — apps should play audio there.");
+            else
+                Log($"Warning: could not switch Windows output ({switchError}). Set “{cable.Name}” manually in Sound settings.");
+
+            return cable.Id;
+        }
+
+        return string.IsNullOrWhiteSpace(renderDeviceId) ? null : renderDeviceId;
+    }
+
+    private void RestoreDefaultRenderDevice()
+    {
+        if (_savedDefaultRenderId is null)
+            return;
+
+        if (DefaultAudioDevice.TrySetDefaultRender(_savedDefaultRenderId, out var error))
+            Log("Restored previous Windows output device.");
+        else
+            Log($"Warning: could not restore previous output device ({error}).");
+
+        _savedDefaultRenderId = null;
+    }
 
     private static string DescribeCaptureSource(string? renderDeviceId)
     {

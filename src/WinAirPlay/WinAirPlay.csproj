@@ -8,10 +8,18 @@
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>WinAirPlay</RootNamespace>
-    <AssemblyName>win-airplay</AssemblyName>
+    <AssemblyName>win2ap</AssemblyName>
     <Version>0.1.0</Version>
     <Description>Stream Windows system audio to AirPlay receivers (Apple TV, HomePod, etc.)</Description>
+    <ApplicationIcon>Assets\tray.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\tray.ico" />
+    <EmbeddedResource Include="Assets\tray-streaming.ico" />
+    <Content Include="Assets\tray.ico" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\tray-streaming.ico" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="NAudio" Version="2.3.0" />

@@ -5,12 +5,12 @@ param(
 )
 
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-if (Test-Path (Join-Path $PSScriptRoot "..\win-airplay.exe")) {
+if (Test-Path (Join-Path $PSScriptRoot "..\win2ap.exe")) {
     $root = Split-Path $PSScriptRoot -Parent
 }
 
-$exe = Join-Path $root "publish\win-airplay.exe"
-if (-not (Test-Path $exe)) { $exe = Join-Path $root "win-airplay.exe" }
+$exe = Join-Path $root "publish\win2ap.exe"
+if (-not (Test-Path $exe)) { $exe = Join-Path $root "win2ap.exe" }
 
 if (-not $Host) {
     & $exe discover

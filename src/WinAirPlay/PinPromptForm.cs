@@ -10,7 +10,7 @@ internal sealed class PinPromptForm : Form
 
     public PinPromptForm(string receiverName)
     {
-        Text = "WinAirPlay — Pair with Apple TV";
+        Text = "win2ap — Pair with Apple TV";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;

@@ -56,20 +56,25 @@ internal static class CliHost
     private static int Usage()
     {
         Console.WriteLine("""
-WinAirPlay — stream Windows system audio to AirPlay receivers (Apple TV, HomePod, …)
+win2ap — stream Windows system audio to AirPlay receivers (Apple TV, HomePod, …)
 
 Usage:
-  win-airplay                     Open system tray (default)
-  win-airplay tray                Open system tray
-  win-airplay discover            Scan the LAN for AirPlay audio receivers
-  win-airplay test <host> [--port N]   Test RTSP handshake (no audio)
-  win-airplay stream <host> [--port N] [--pin CODE] [--name LABEL]
-  win-airplay stream --pick         Discover, pick a receiver, then stream
-  win-airplay stream-legacy <host>  RAOP-only path (shairport-sync, no pairing)
-  win-airplay firewall <host>       Add inbound UDP firewall rule for receiver
+  win2ap                     Open system tray (default)
+  win2ap tray                Open system tray
+  win2ap discover            Scan the LAN for AirPlay audio receivers
+  win2ap test <host> [--port N]   Test RTSP handshake (no audio)
+  win2ap stream <host> [--port N] [--pin CODE] [--name LABEL]
+                               [--delay-ms MS] [--quality PRESET]
+  win2ap stream --pick         Discover, pick a receiver, then stream
+                               (same --delay-ms / --quality flags)
+  win2ap stream-legacy <host>  RAOP-only path (shairport-sync, no pairing)
+  win2ap firewall <host>       Add inbound UDP firewall rule for receiver
 
 Notes:
   • PC and receiver must be on the same Wi‑Fi/LAN.
+  • Streaming quality and delay: tray icon → Streaming quality… (saved in settings.json).
+  • Per-run overrides: --delay-ms (30–500) and --quality (balanced | fidelity | stable).
+  • Precedence: CLI flags → WIN2AP_* env → saved settings → defaults (80 ms, balanced).
   • If handshake succeeds but you hear nothing, run the firewall command (admin).
   • Press Ctrl+C to stop streaming.
 
@@ -119,22 +124,17 @@ Audio stack powered by TuneBladePi.Core (https://github.com/guinic/TuneBladePi)
         if (args.Length >= 1 && args[0].Equals("--pick", StringComparison.OrdinalIgnoreCase))
             return await PickAndStreamAsync(args.Skip(1).ToArray(), ct);
 
-        string? host = null;
-        var port = 7000;
-        string? pin = null;
-        var name = "WinAirPlay";
-
-        for (var i = 0; i < args.Length; i++)
+        if (!TryParseStreamArgs(args, out var launch, out var parseError))
         {
-            var a = args[i];
-            if (a == "--port" && i + 1 < args.Length) port = int.Parse(args[++i]);
-            else if (a == "--pin" && i + 1 < args.Length) pin = args[++i];
-            else if (a == "--name" && i + 1 < args.Length) name = args[++i];
-            else if (!a.StartsWith('-')) host = a;
+            Console.Error.WriteLine(parseError);
+            return 1;
         }
 
-        if (host is null)
+        if (launch.Host is null)
             return Usage();
+
+        var settings = AppSettings.Load();
+        var profile = StreamingProfileResolver.Resolve(settings, launch.ProfileOverrides);
 
         await using var session = new AirPlayStreamSession();
         session.LogLine += Console.WriteLine;
@@ -147,12 +147,23 @@ Audio stack powered by TuneBladePi.Core (https://github.com/guinic/TuneBladePi)
                 session.SubmitPinAsync(entered).GetAwaiter().GetResult();
         };
 
-        Console.WriteLine($"Streaming to {host}:{port} (AirPlay 2 + pairing).");
-        Console.WriteLine("If you hear nothing on the TV, run: win-airplay firewall " + host);
+        Console.WriteLine($"Streaming to {launch.Host}:{launch.Port} (AirPlay 2 + pairing).");
+        Console.WriteLine(profile.SummaryLine);
+        Console.WriteLine("If you hear nothing on the TV, run: win2ap firewall " + launch.Host);
 
         try
         {
-            await session.StartAsync(host, port, pin, name, muteLocal: false, renderDeviceId: null, ct);
+            await session.StartAsync(
+                launch.Host,
+                launch.Port,
+                launch.Pin,
+                launch.Name,
+                muteLocal: false,
+                useVirtualOutput: false,
+                renderDeviceId: null,
+                ct,
+                settings,
+                launch.ProfileOverrides);
             await Task.Delay(Timeout.Infinite, ct);
         }
         catch (OperationCanceledException)
@@ -161,6 +172,75 @@ Audio stack powered by TuneBladePi.Core (https://github.com/guinic/TuneBladePi)
         }
 
         return 0;
+    }
+
+    private sealed class StreamLaunchOptions
+    {
+        public string? Host { get; set; }
+        public int Port { get; set; } = 7000;
+        public string? Pin { get; set; }
+        public string Name { get; set; } = "win2ap";
+        public StreamProfileOverrides? ProfileOverrides { get; set; }
+    }
+
+    private static bool TryParseStreamArgs(string[] args, out StreamLaunchOptions options, out string? error)
+    {
+        options = new StreamLaunchOptions();
+        error = null;
+        int? delayMs = null;
+        string? quality = null;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            var a = args[i];
+            switch (a)
+            {
+                case "--port" when i + 1 < args.Length:
+                    options.Port = int.Parse(args[++i]);
+                    break;
+                case "--pin" when i + 1 < args.Length:
+                    options.Pin = args[++i];
+                    break;
+                case "--name" when i + 1 < args.Length:
+                    options.Name = args[++i];
+                    break;
+                case "--delay-ms" when i + 1 < args.Length:
+                    if (!int.TryParse(args[++i], out var ms) || !StreamingProfileResolver.IsValidDelay(ms))
+                    {
+                        error =
+                            $"--delay-ms must be between {StreamingProfileResolver.MinDelayMs} and {StreamingProfileResolver.MaxDelayMs}.";
+                        return false;
+                    }
+
+                    delayMs = ms;
+                    break;
+                case "--quality" when i + 1 < args.Length:
+                    var q = args[++i];
+                    if (!StreamingProfileResolver.IsValidPreset(q))
+                    {
+                        error = "--quality must be balanced, fidelity, or stable.";
+                        return false;
+                    }
+
+                    quality = q.ToLowerInvariant();
+                    break;
+                default:
+                    if (!a.StartsWith('-'))
+                        options.Host = a;
+                    break;
+            }
+        }
+
+        if (delayMs is not null || quality is not null)
+        {
+            options.ProfileOverrides = new StreamProfileOverrides
+            {
+                DelayMs = delayMs,
+                QualityPreset = quality,
+            };
+        }
+
+        return true;
     }
 
     private static async Task<int> PickAndStreamAsync(string[] streamArgs, CancellationToken ct)
@@ -205,7 +285,7 @@ Audio stack powered by TuneBladePi.Core (https://github.com/guinic/TuneBladePi)
                 connected.TrySetResult(false);
         };
         session.FirewallLikelyBlocking += () =>
-            Console.WriteLine("WARNING: Receiver may not reach this PC (firewall). Run: win-airplay firewall <host>");
+            Console.WriteLine("WARNING: Receiver may not reach this PC (firewall). Run: win2ap firewall <host>");
 
         Console.WriteLine($"Connecting to {settings.ReceiverHost}:{settings.RtspPort}…");
         await session.ConnectAsync(ct);
@@ -244,7 +324,7 @@ Audio stack powered by TuneBladePi.Core (https://github.com/guinic/TuneBladePi)
     {
         var settings = new StreamSettings
         {
-            SenderName = "WinAirPlay",
+            SenderName = "win2ap",
             UseTestTone = false,
             MuteLocalDuringStream = false,
             SendMetadata = true,

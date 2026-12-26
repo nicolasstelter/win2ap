@@ -38,8 +38,8 @@ function __winAirPlaySessionUuid() {
 }
 function __winAirPlayPairingPath(host, port) {
   const path = require('path');
-  const base = process.env.WIN_AIRPLAY_PAIRING_DIR
-    || path.join(process.env.LOCALAPPDATA || process.env.APPDATA || '.', 'WinAirPlay', 'pairings');
+  const base = process.env.WIN2AP_PAIRING_DIR
+    || path.join(process.env.LOCALAPPDATA || process.env.APPDATA || '.', 'win2ap', 'pairings');
   const safe = String(host + '_' + port).replace(/[^a-zA-Z0-9._-]/g, '_');
   return path.join(base, safe + '.json');
 }
@@ -81,14 +81,24 @@ function __winAirPlayApplyPairing(client, saved) {
 `;
 
 // 262144 = 0x40000 = ALAC/44100/16/2 in the AirPlay 2 format bitmask (NOT raw PCM).
-const ALAC_FORMAT = 'audioFormat: 262144, // ALAC 44100/16/2 (0x40000 — win-airplay)';
-const LATENCY_LINE = 'audioLatency: Number(process.env.WIN_AIRPLAY_LATENCY_FRAMES || 4410), // win-airplay (~100ms)';
-const LATENCY_MIN_LINE = 'latencyMin: Number(process.env.WIN_AIRPLAY_LATENCY_FRAMES || 4410), // win-airplay';
+const ALAC_FORMAT = 'audioFormat: 262144, // ALAC 44100/16/2 (0x40000 — win2ap)';
+const LATENCY_LINE = 'audioLatency: Number(process.env.WIN2AP_LATENCY_FRAMES || 4410), // win2ap (~100ms)';
+const LATENCY_MIN_LINE = 'latencyMin: Number(process.env.WIN2AP_LATENCY_FRAMES || 4410), // win2ap';
 
 for (const file of rtspTargets) {
   if (!fs.existsSync(file)) continue;
   let src = fs.readFileSync(file, 'utf8');
   let changed = false;
+
+  const migrated = src
+    .replace(/WIN_AIRPLAY_PAIRING_DIR/g, 'WIN2AP_PAIRING_DIR')
+    .replace(/WIN_AIRPLAY_LATENCY_FRAMES/g, 'WIN2AP_LATENCY_FRAMES')
+    .replace(/'WinAirPlay', 'pairings'/g, "'win2ap', 'pairings'")
+    .replace(/win-airplay/g, 'win2ap');
+  if (migrated !== src) {
+    src = migrated;
+    changed = true;
+  }
 
   if (!src.includes('__winAirPlayLocalMac')) {
     const marker = 'Object.defineProperty(exports, "__esModule", { value: true });';
@@ -107,8 +117,8 @@ for (const file of rtspTargets) {
     const pairingHelper = `
 function __winAirPlayPairingPath(host, port) {
   const path = require('path');
-  const base = process.env.WIN_AIRPLAY_PAIRING_DIR
-    || path.join(process.env.LOCALAPPDATA || process.env.APPDATA || '.', 'WinAirPlay', 'pairings');
+  const base = process.env.WIN2AP_PAIRING_DIR
+    || path.join(process.env.LOCALAPPDATA || process.env.APPDATA || '.', 'win2ap', 'pairings');
   const safe = String(host + '_' + port).replace(/[^a-zA-Z0-9._-]/g, '_');
   return path.join(base, safe + '.json');
 }
@@ -162,12 +172,12 @@ function __winAirPlayApplyPairing(client, saved) {
   }
 
   const beforeLatency = src;
-  src = src.replace(/audioLatency: Number\(process\.env\.WIN_AIRPLAY_LATENCY_FRAMES \|\| \d+\)[^\n]*/g, LATENCY_LINE);
+  src = src.replace(/audioLatency: Number\(process\.env\.WIN(?:AIRPLAY|2AP)_LATENCY_FRAMES \|\| \d+\)[^\n]*/g, LATENCY_LINE);
   src = src.replace(/audioLatency: \d+,[^\n]*/g, LATENCY_LINE);
   if (src !== beforeLatency) changed = true;
 
   const beforeMin = src;
-  src = src.replace(/latencyMin: Number\(process\.env\.WIN_AIRPLAY_LATENCY_FRAMES \|\| \d+\)[^\n]*/g, LATENCY_MIN_LINE);
+  src = src.replace(/latencyMin: Number\(process\.env\.WIN(?:AIRPLAY|2AP)_LATENCY_FRAMES \|\| \d+\)[^\n]*/g, LATENCY_MIN_LINE);
   src = src.replace(/latencyMin: \d+,[^\n]*/g, LATENCY_MIN_LINE);
   if (src !== beforeMin) changed = true;
 
@@ -249,6 +259,24 @@ function __winAirPlayApplyPairing(client, saved) {
     changed = true;
   }
 
+  // Saved-pairing reconnect skips pair-setup, so this.srp is the constructor SRP
+  // helper and has no computeK(). Event keys then come from pair-verify.
+  const recordNeedle = `                this.event_credentials = new Credentials("sdsds", "", "", "", this.seed);
+                this.event_credentials.writeKey = enc.HKDF("sha512", Buffer.from("Events-Salt"), this.srp.computeK(), Buffer.from("Events-Read-Encryption-Key"), 32);
+                this.event_credentials.readKey = enc.HKDF("sha512", Buffer.from("Events-Salt"), this.srp.computeK(), Buffer.from("Events-Write-Encryption-Key"), 32);`;
+  const recordFix = `                this.event_credentials = new Credentials("sdsds", "", "", "", this.seed);
+                const eventSecret = (typeof this.srp?.computeK === "function")
+                    ? this.srp.computeK()
+                    : (this.sharedSecret || this.verifier_hap_1?.sharedSecret); // win2ap reconnect
+                if (!eventSecret)
+                    throw new Error("AirPlay event channel secret missing after pairing");
+                this.event_credentials.writeKey = enc.HKDF("sha512", Buffer.from("Events-Salt"), eventSecret, Buffer.from("Events-Read-Encryption-Key"), 32);
+                this.event_credentials.readKey = enc.HKDF("sha512", Buffer.from("Events-Salt"), eventSecret, Buffer.from("Events-Write-Encryption-Key"), 32);`;
+  if (src.includes(recordNeedle)) {
+    src = src.replace(recordNeedle, recordFix);
+    changed = true;
+  }
+
   if (changed) {
     fs.writeFileSync(file, src);
     console.log('patch-airplay-lib: patched rtsp', file);
@@ -263,8 +291,16 @@ for (const file of airtunesTargets) {
   let src = fs.readFileSync(file, 'utf8');
   let changed = false;
 
+  const migrated = src
+    .replace(/WIN_AIRPLAY_LATENCY_FRAMES/g, 'WIN2AP_LATENCY_FRAMES')
+    .replace(/win-airplay/g, 'win2ap');
+  if (migrated !== src) {
+    src = migrated;
+    changed = true;
+  }
+
   if (src.includes(alacBugNeedle)) {
-    src = src.replace(alacBugNeedle, alacBugFix + ' // win-airplay');
+    src = src.replace(alacBugNeedle, alacBugFix + ' // win2ap');
     changed = true;
   }
 
@@ -288,15 +324,21 @@ for (const file of circularTargets) {
   let src = fs.readFileSync(file, 'utf8');
   let changed = false;
 
+  const migrated = src.replace(/win-airplay/g, 'win2ap');
+  if (migrated !== src) {
+    src = migrated;
+    changed = true;
+  }
+
   const playNeedle = 'if (this.status === FILLING && this.currentSize > this.maxSize / 2) {';
-  const playLow = 'if (this.status === FILLING && this.currentSize >= this.packetSize * 2) { // win-airplay low-latency';
+  const playLow = 'if (this.status === FILLING && this.currentSize >= this.packetSize * 2) { // win2ap low-latency';
   if (src.includes(playNeedle)) {
     src = src.replace(playNeedle, playLow);
     changed = true;
   }
 
   const drainNeedle = 'if (this.status === DRAINING && this.currentSize < this.maxSize / 2) {';
-  const drainLow = 'if (this.status === DRAINING && this.currentSize < this.packetSize * 4) { // win-airplay low-latency';
+  const drainLow = 'if (this.status === DRAINING && this.currentSize < this.packetSize * 4) { // win2ap low-latency';
   if (src.includes(drainNeedle)) {
     src = src.replace(drainNeedle, drainLow);
     changed = true;
@@ -314,9 +356,9 @@ const audioOutTargets = [
 ];
 
 const resyncMethod = `
-    /** win-airplay: anchor RTP clock when the first PCM frame is sent. */
+    /** win2ap: anchor RTP clock when the first PCM frame is sent. */
     resyncClock(extraLatencyFrames) {
-        const frames = Number(extraLatencyFrames ?? this.latencyFrames ?? process.env.WIN_AIRPLAY_LATENCY_FRAMES ?? 4410);
+        const frames = Number(extraLatencyFrames ?? this.latencyFrames ?? process.env.WIN2AP_LATENCY_FRAMES ?? 4410);
         if (Number.isFinite(frames) && frames > 0) {
             this.latencyFrames = frames;
         }
@@ -336,9 +378,9 @@ const controlSyncNeedle = `        packet.writeUInt32BE((0, numUtil_1.low32)(seq
         packet.writeUInt32BE((0, numUtil_1.low32)(seq * config_1.default.frames_per_packet + config_1.default.sampling_rate * 2), 16);`;
 
 const controlSyncFix = `        const nowRtp = (0, numUtil_1.low32)(seq * config_1.default.frames_per_packet + config_1.default.sampling_rate * 2);
-        const latency = Number(process.env.WIN_AIRPLAY_LATENCY_FRAMES || dev?.audioLatency || 4410);
+        const latency = Number(process.env.WIN2AP_LATENCY_FRAMES || dev?.audioLatency || 4410);
         const playRtp = (0, numUtil_1.low32)(nowRtp - latency);
-        packet.writeUInt32BE(playRtp, 4); // win-airplay: play point = nowRtp - latency (was ~2s off)
+        packet.writeUInt32BE(playRtp, 4); // win2ap: play point = nowRtp - latency (was ~2s off)
         const ntpTime = ntp_1.default.timestamp();
         ntpTime.copy(packet, 8);
         packet.writeUInt32BE(nowRtp, 16);`;
@@ -346,7 +388,23 @@ const controlSyncFix = `        const nowRtp = (0, numUtil_1.low32)(seq * config
 for (const file of udpServersTargets) {
   if (!fs.existsSync(file)) continue;
   let src = fs.readFileSync(file, 'utf8');
-  if (src.includes('win-airplay: play point')) continue;
+  let changed = false;
+
+  const migrated = src
+    .replace(/WIN_AIRPLAY_LATENCY_FRAMES/g, 'WIN2AP_LATENCY_FRAMES')
+    .replace(/win-airplay/g, 'win2ap');
+  if (migrated !== src) {
+    src = migrated;
+    changed = true;
+  }
+
+  if (src.includes('win2ap: play point') || src.includes('win-airplay: play point')) {
+    if (changed) {
+      fs.writeFileSync(file, src);
+      console.log('patch-airplay-lib: migrated udpServers', file);
+    }
+    continue;
+  }
   if (!src.includes(controlSyncNeedle)) {
     console.warn('patch-airplay-lib: unexpected udpServers format, skip', file);
     continue;
@@ -361,9 +419,17 @@ for (const file of audioOutTargets) {
   let src = fs.readFileSync(file, 'utf8');
   let changed = false;
 
-  if (src.includes('win-airplay: anchor RTP clock')) {
+  const migrated = src
+    .replace(/WIN_AIRPLAY_LATENCY_FRAMES/g, 'WIN2AP_LATENCY_FRAMES')
+    .replace(/win-airplay/g, 'win2ap');
+  if (migrated !== src) {
+    src = migrated;
+    changed = true;
+  }
+
+  if (src.includes('win2ap: anchor RTP clock') || src.includes('win-airplay: anchor RTP clock')) {
     src = src.replace(
-      /\/\*\* win-airplay: anchor RTP clock[\s\S]*?this\.lastSeq = -1;\s*\}/,
+      /\/\*\* win(?:-airplay|2ap): anchor RTP clock[\s\S]*?this\.lastSeq = -1;\s*\}/,
       resyncMethod.trim(),
     );
     changed = true;

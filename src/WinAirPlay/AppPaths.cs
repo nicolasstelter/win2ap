@@ -5,12 +5,12 @@ internal static class AppPaths
     public static string LogFile =>
         Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "WinAirPlay",
+            "win2ap",
             "stream.log");
 
     public static string ResolveNodeExe()
     {
-        var overridePath = Environment.GetEnvironmentVariable("WIN_AIRPLAY_NODE");
+        var overridePath = Environment.GetEnvironmentVariable("WIN2AP_NODE");
         if (!string.IsNullOrWhiteSpace(overridePath) && File.Exists(overridePath))
             return overridePath;
 
@@ -30,7 +30,7 @@ internal static class AppPaths
     {
         var exeDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-        captureExe = Path.Combine(exeDir, "win-airplay-capture.exe");
+        captureExe = Path.Combine(exeDir, "win2ap-capture.exe");
 
         var scriptCandidates = new[]
         {
@@ -56,13 +56,13 @@ internal static class AppPaths
     public static string SettingsFile =>
         Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "WinAirPlay",
+            "win2ap",
             "settings.json");
 
     public static string PairingsDir =>
         Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "WinAirPlay",
+            "win2ap",
             "pairings");
 
     public static string FirewallScript

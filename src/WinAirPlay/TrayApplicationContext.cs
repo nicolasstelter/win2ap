@@ -11,6 +11,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _statusItem;
     private readonly ToolStripMenuItem _devicesMenu;
     private readonly ToolStripMenuItem _captureMenu;
+    private readonly ToolStripMenuItem _outputMenu;
     private readonly ToolStripMenuItem _stopItem;
     private readonly ToolStripMenuItem _muteItem;
     private readonly ToolStripMenuItem _firewallItem;
@@ -25,9 +26,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         _settings = AppSettings.Load();
 
-        _statusItem = new ToolStripMenuItem("WinAirPlay — idle") { Enabled = false };
+        _statusItem = new ToolStripMenuItem("win2ap — idle") { Enabled = false };
         _devicesMenu = new ToolStripMenuItem("Stream to…");
-        _captureMenu = new ToolStripMenuItem("Capture from…");
+        _captureMenu = new ToolStripMenuItem("Advanced: capture from…");
+        _outputMenu = new ToolStripMenuItem("PC audio output");
         _stopItem = new ToolStripMenuItem("Stop streaming", null, (_, _) => _ = StopStreamingAsync()) { Enabled = false };
         _muteItem = new ToolStripMenuItem("Mute PC speakers (may silence TV stream)")
         {
@@ -40,9 +42,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _menu.Items.Add(_statusItem);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_devicesMenu);
+        _menu.Items.Add(_outputMenu);
         _menu.Items.Add(_captureMenu);
         _menu.Items.Add(_stopItem);
         _menu.Items.Add(new ToolStripSeparator());
+        _menu.Items.Add("Streaming quality…", null, (_, _) => OpenStreamingSettings());
         _menu.Items.Add(_muteItem);
         _menu.Items.Add(_firewallItem);
         _menu.Items.Add("Open log file…", null, (_, _) => OpenLogFile());
@@ -52,13 +56,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         _tray = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
-            Text = "WinAirPlay",
+            Icon = TrayIcons.Idle,
+            Text = "win2ap",
             Visible = true,
             ContextMenuStrip = _menu,
         };
         _tray.DoubleClick += (_, _) => _ = StreamLastReceiverAsync();
 
+        RebuildOutputMenu();
         RebuildCaptureMenu();
         _ = RefreshReceiversAsync();
     }
@@ -169,12 +174,24 @@ internal sealed class TrayApplicationContext : ApplicationContext
         try
         {
             await _session.StartAsync(
-                host, port, pin: null, name, _settings.MuteLocalSpeakers, _settings.RenderDeviceId, CancellationToken.None);
+                host,
+                port,
+                pin: null,
+                name,
+                _settings.MuteLocalSpeakers,
+                _settings.UseVirtualOutput,
+                _settings.RenderDeviceId,
+                CancellationToken.None,
+                _settings);
+        }
+        catch (OperationCanceledException)
+        {
+            SetStatus("Connection cancelled.");
         }
         catch (Exception ex)
         {
             SetStatus($"Failed: {ex.Message}");
-            _tray.ShowBalloonTip(4000, "WinAirPlay", ex.Message, ToolTipIcon.Error);
+            _tray.ShowBalloonTip(4000, "win2ap", ex.Message, ToolTipIcon.Error);
             await StopStreamingAsync();
         }
     }
@@ -187,9 +204,80 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _ = _session?.SubmitPinAsync(form.PinCode);
     }
 
+    private void RebuildOutputMenu()
+    {
+        _outputMenu.DropDownItems.Clear();
+        var cable = VirtualOutput.FindVirtualCable();
+
+        var virtualItem = new ToolStripMenuItem("Virtual output (VB-Cable)")
+        {
+            Checked = _settings.UseVirtualOutput,
+            Enabled = cable is not null,
+        };
+        virtualItem.Click += (_, _) => SelectOutputMode(useVirtualOutput: true);
+        _outputMenu.DropDownItems.Add(virtualItem);
+
+        var defaultItem = new ToolStripMenuItem("Windows default output")
+        {
+            Checked = !_settings.UseVirtualOutput && string.IsNullOrEmpty(_settings.RenderDeviceId),
+        };
+        defaultItem.Click += (_, _) => SelectOutputMode(useVirtualOutput: false);
+        _outputMenu.DropDownItems.Add(defaultItem);
+
+        _outputMenu.DropDownItems.Add(new ToolStripSeparator());
+
+        if (cable is null)
+        {
+            _outputMenu.DropDownItems.Add("Install VB-Cable (virtual output)…", null, (_, _) =>
+                Process.Start(new ProcessStartInfo(VirtualOutput.InstallUrl) { UseShellExecute = true }));
+        }
+        else
+        {
+            _outputMenu.DropDownItems.Add(new ToolStripMenuItem($"{cable.Name} installed") { Enabled = false });
+        }
+
+        _outputMenu.DropDownItems.Add("Refresh list", null, (_, _) =>
+        {
+            RebuildOutputMenu();
+            RebuildCaptureMenu();
+        });
+    }
+
+    private void SelectOutputMode(bool useVirtualOutput)
+    {
+        _settings.UseVirtualOutput = useVirtualOutput;
+        if (useVirtualOutput)
+            _settings.RenderDeviceId = null;
+        _settings.Save();
+        RebuildOutputMenu();
+        RebuildCaptureMenu();
+
+        if (useVirtualOutput)
+        {
+            var cable = VirtualOutput.FindVirtualCable();
+            SetStatus(cable is null
+                ? "Install VB-Cable for virtual output"
+                : $"Output: {cable.Name} (virtual)");
+        }
+        else
+        {
+            SetStatus("Output: Windows default");
+        }
+    }
+
     private void RebuildCaptureMenu()
     {
+        _captureMenu.Enabled = !_settings.UseVirtualOutput;
         _captureMenu.DropDownItems.Clear();
+        if (_settings.UseVirtualOutput)
+        {
+            _captureMenu.DropDownItems.Add(new ToolStripMenuItem("(disabled while virtual output is on)")
+            {
+                Enabled = false,
+            });
+            return;
+        }
+
         var devices = AudioDevices.ListRenderDevices();
         var selectedId = _settings.RenderDeviceId;
 
@@ -216,8 +304,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void SelectCaptureDevice(RenderDevice device)
     {
+        _settings.UseVirtualOutput = false;
         _settings.RenderDeviceId = device.IsFollowDefault ? null : device.Id;
         _settings.Save();
+        RebuildOutputMenu();
         RebuildCaptureMenu();
         var name = device.IsFollowDefault ? "Windows default output" : device.Name;
         SetStatus($"Capture source: {name}");
@@ -238,15 +328,22 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _stopItem.Enabled = phase is StreamPhase.Pairing or StreamPhase.Streaming;
         if (phase is StreamPhase.Streaming)
         {
-            _tray.Icon = SystemIcons.Shield;
-            _tray.Text = $"WinAirPlay — streaming to {_settings.LastReceiverName}";
-            _tray.ShowBalloonTip(3000, "WinAirPlay", "Streaming PC audio to Apple TV.", ToolTipIcon.Info);
+            _tray.Icon = TrayIcons.Streaming;
+            _tray.Text = $"win2ap — streaming to {_settings.LastReceiverName}";
+            _tray.ShowBalloonTip(3000, "win2ap", "Streaming PC audio to Apple TV.", ToolTipIcon.Info);
         }
         else if (phase is StreamPhase.Idle or StreamPhase.Error)
         {
-            _tray.Icon = SystemIcons.Application;
-            _tray.Text = "WinAirPlay";
+            _tray.Icon = TrayIcons.Idle;
+            _tray.Text = "win2ap";
         }
+    }
+
+    private void OpenStreamingSettings()
+    {
+        using var form = new StreamingSettingsForm(_settings, _session?.IsActive == true);
+        if (form.ShowDialog() == DialogResult.OK)
+            _settings.NormalizeStreamingPreferences();
     }
 
     private void OpenLogFile()
@@ -261,7 +358,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, "WinAirPlay", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(ex.Message, "win2ap", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -270,7 +367,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         var host = _activeHost ?? _settings.LastReceiverHost;
         if (string.IsNullOrWhiteSpace(host))
         {
-            MessageBox.Show("Stream to a receiver first, or pick one from the list.", "WinAirPlay",
+            MessageBox.Show("Stream to a receiver first, or pick one from the list.", "win2ap",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
@@ -281,12 +378,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            MessageBox.Show("Firewall setup was cancelled.", "WinAirPlay",
+            MessageBox.Show("Firewall setup was cancelled.", "win2ap",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, "WinAirPlay", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(ex.Message, "win2ap", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
