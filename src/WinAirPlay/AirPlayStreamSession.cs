@@ -119,6 +119,7 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
     private int _healthRtp;
     private int _healthRecovered;
     private int _healthDisconnect;
+    private int _healthTvPause;
 
     public StreamPhase Phase { get; private set; } = StreamPhase.Idle;
     public string? ReceiverName { get; private set; }
@@ -157,7 +158,7 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         var profile = StreamingProfileResolver.Resolve(appSettings, profileOverrides);
         ActiveProfile = profile;
         _sessionId = Guid.NewGuid().ToString("N")[..8];
-        _healthPcm = _healthRtp = _healthRecovered = _healthDisconnect = 0;
+        _healthPcm = _healthRtp = _healthRecovered = _healthDisconnect = _healthTvPause = 0;
         _streamingSince = null;
         LogToFile($"--- session start {DateTime.Now:O} id={_sessionId} ---");
         LogToFile($"node={nodeExe} script={nodeScript} root={root}");
@@ -242,6 +243,14 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
                 SetPhase(StreamPhase.Error);
                 _cts?.Cancel();
             }
+            else if (e.Data.Contains("episode=rtsp_retry", StringComparison.Ordinal))
+            {
+                Log("Rejoining AirPlay control link…");
+            }
+            else if (e.Data.Contains("episode=tv_pause", StringComparison.Ordinal))
+            {
+                Log("Apple TV paused playback — resuming…");
+            }
             else if (e.Data.Contains("episode=reconnecting", StringComparison.Ordinal))
             {
                 Log("AirPlay link lost — reconnecting…");
@@ -254,6 +263,11 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
                 Log(detail.Contains("tier=2", StringComparison.Ordinal)
                     ? "Stability: maximum buffer boost active."
                     : "Stability: boosting buffers for link stress…");
+            }
+            else if (e.Data.Contains("episode=recovered", StringComparison.Ordinal) &&
+                     e.Data.Contains("tv_pause_auto_resume", StringComparison.Ordinal))
+            {
+                Log("Playback resumed on TV.");
             }
             else if (e.Data.Contains("episode=recovered", StringComparison.Ordinal) &&
                      e.Data.Contains("reconnect", StringComparison.OrdinalIgnoreCase))
@@ -527,6 +541,8 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
             _healthRecovered++;
         else if (line.Contains("episode=disconnect", StringComparison.Ordinal))
             _healthDisconnect++;
+        else if (line.Contains("episode=tv_pause", StringComparison.Ordinal))
+            _healthTvPause++;
     }
 
     private void WriteSessionSummary()
@@ -537,7 +553,8 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         var profile = ActiveProfile?.SummaryLine ?? "stream profile: (unknown)";
         LogToFile(
             $"session summary: duration={durationSec}s health_pcm={_healthPcm} health_rtp={_healthRtp} " +
-            $"health_recovered={_healthRecovered} health_disconnect={_healthDisconnect} {profile}");
+            $"health_recovered={_healthRecovered} health_disconnect={_healthDisconnect} " +
+            $"health_tv_pause={_healthTvPause} {profile}");
     }
 
     public async ValueTask DisposeAsync() => await StopAsync();
@@ -638,6 +655,8 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         (line.StartsWith("[health]", StringComparison.Ordinal) &&
          (line.Contains("episode=recovered", StringComparison.Ordinal) ||
           line.Contains("episode=reconnecting", StringComparison.Ordinal) ||
+          line.Contains("episode=rtsp_retry", StringComparison.Ordinal) ||
+          line.Contains("episode=tv_pause", StringComparison.Ordinal) ||
           line.Contains("episode=stability_tier", StringComparison.Ordinal) ||
           line.Contains("episode=disconnect", StringComparison.Ordinal) ||
           line.Contains("episode=give_up", StringComparison.Ordinal))) ||

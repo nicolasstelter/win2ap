@@ -78,6 +78,20 @@ function __winAirPlayApplyPairing(client, saved) {
   if (saved.private_key) client.privateKey = Buffer.from(saved.private_key, 'hex');
   return applied;
 }
+function __win2apOnTvEvent(kind) {
+  try {
+    const cb = global.__win2apTvEventCallback;
+    if (typeof cb === 'function') cb(kind);
+  } catch { /* ignore */ }
+}
+function __win2apHealthStderr(episode, detail) {
+  try {
+    process.stderr.write('[health] episode=' + episode + ' detail=' + detail + '\\n');
+  } catch { /* ignore */ }
+}
+function __win2apResetRtspEndAttempts(client) {
+  if (client) client.__win2apEndAttempts = 0;
+}
 `;
 
 // 262144 = 0x40000 = ALAC/44100/16/2 in the AirPlay 2 format bitmask (NOT raw PCM).
@@ -274,6 +288,109 @@ function __winAirPlayApplyPairing(client, saved) {
                 this.event_credentials.readKey = enc.HKDF("sha512", Buffer.from("Events-Salt"), eventSecret, Buffer.from("Events-Write-Encryption-Key"), 32);`;
   if (src.includes(recordNeedle)) {
     src = src.replace(recordNeedle, recordFix);
+    changed = true;
+  }
+
+  const cleanupNeedle = 'Client.prototype.cleanup = function (type, msg) {\n    this.emit(\'end\', type, msg);';
+  const cleanupFix = 'Client.prototype.cleanup = function (type, msg) {\n    if (this.__win2apCleaningUp)\n        return;\n    this.__win2apCleaningUp = true;\n    this.emit(\'end\', type, msg);';
+  if (src.includes(cleanupNeedle) && !src.includes('__win2apCleaningUp')) {
+    src = src.replace(cleanupNeedle, cleanupFix);
+    changed = true;
+  }
+
+  const socketEndNeedle = `        this.socket.on('end', () => {
+            if (this.debug)
+                this.logLine?.('block2');
+            this.cleanup('disconnected');
+        });`;
+  const socketEndFix = `        this.socket.on('end', () => {
+            if (this.__win2apCleaningUp)
+                return;
+            if (this.debug)
+                this.logLine?.('block2');
+            this.socket = null;
+            this.clearTimeout();
+            if (this.session) {
+                const nextAttempt = (this.__win2apEndAttempts ?? 0) + 1;
+                this.__win2apEndAttempts = nextAttempt;
+                if (nextAttempt <= config.rtsp_retry_attempts) {
+                    const baseBackOff = Math.min(config.rtsp_retry_base_ms * Math.pow(2, nextAttempt - 1), config.rtsp_retry_max_ms);
+                    const jitter = Math.random() * config.rtsp_retry_jitter_ms;
+                    const backOff = baseBackOff + jitter;
+                    __win2apHealthStderr('rtsp_retry', 'end attempt=' + nextAttempt);
+                    setTimeout(() => {
+                        if (!this.__win2apCleaningUp) {
+                            this.startTimeout();
+                            connect();
+                        }
+                    }, backOff);
+                    return;
+                }
+            }
+            this.cleanup('disconnected');
+        });`;
+  if (src.includes(socketEndNeedle) && !src.includes("__win2apHealthStderr('rtsp_retry'")) {
+    src = src.replace(socketEndNeedle, socketEndFix);
+    changed = true;
+  }
+
+  const eventSocketNeedle = `                this.eventsocket.on('data', (data) => {
+                    if (this.debug) {
+                        this.logLine?.('eventsocket.data', data);
+                        try {
+                            const decrypted = this.event_credentials?.decrypt(data);
+                            if (decrypted) {
+                                this.logLine?.('eventsocket.data2', decrypted.toString());
+                            }
+                        }
+                        catch (err) {
+                            this.logLine?.('eventsocket.decrypt.error', err);
+                        }
+                    }
+                });`;
+  const eventSocketFix = `                this.eventsocket.on('data', (data) => {
+                    if (this.debug)
+                        this.logLine?.('eventsocket.data', data);
+                    try {
+                        const decrypted = this.event_credentials?.decrypt(data);
+                        if (!decrypted)
+                            return;
+                        const text = decrypted.toString();
+                        if (this.debug)
+                            this.logLine?.('eventsocket.data2', text);
+                        if (text.includes('sendMediaRemoteCommandTpaus')) {
+                            __win2apHealthStderr('tv_pause', 'receiver_media_remote');
+                            __win2apOnTvEvent('pause');
+                        }
+                        else if (text.includes('sendMediaRemoteCommandTpbpr') || text.includes('sendMediaRemoteCommandTplay')) {
+                            __win2apHealthStderr('tv_play', 'receiver_media_remote');
+                            __win2apOnTvEvent('play');
+                        }
+                    }
+                    catch (err) {
+                        if (this.debug)
+                            this.logLine?.('eventsocket.decrypt.error', err);
+                    }
+                });`;
+  if (src.includes(eventSocketNeedle) && !src.includes('episode=tv_pause')) {
+    src = src.replace(eventSocketNeedle, eventSocketFix);
+    changed = true;
+  }
+
+  const playingResetNeedle = `    try {
+        if (this.callback != null) {
+            this.callback();
+        }
+    }`;
+  const playingResetFix = `    if (this.status === PLAYING)
+        __win2apResetRtspEndAttempts(this);
+    try {
+        if (this.callback != null) {
+            this.callback();
+        }
+    }`;
+  if (src.includes(playingResetNeedle) && !src.includes('__win2apResetRtspEndAttempts')) {
+    src = src.replace(playingResetNeedle, playingResetFix);
     changed = true;
   }
 

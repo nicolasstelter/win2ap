@@ -201,6 +201,57 @@ function trimReadyStash() {
   }
 }
 
+const deviceKey = `${host}:${port}`;
+let lastTvAutoResumeAt = 0;
+let tvResumeTimer = null;
+let tvResumeResetAttempt = 0;
+
+function getStreamDevice() {
+  return airtunes.devices.devices[deviceKey] ?? airtunes.devices.devices[Object.keys(airtunes.devices.devices)[0]];
+}
+
+function resumeTvPlayback() {
+  const now = Date.now();
+  if (now - lastTvAutoResumeAt < 5000) return;
+
+  const dev = getStreamDevice();
+  if (!dev) return;
+
+  const tryHeartbeat = () => {
+    const rtsp = dev.rtsp;
+    if (!rtsp || typeof rtsp.sendHeartBeat !== 'function') return false;
+    try {
+      rtsp.sendHeartBeat(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  let ok = false;
+  if (dev.status === 'playing' || dev.status === 'ready') {
+    ok = tryHeartbeat();
+  }
+  if (!ok) {
+    try {
+      dev.flush?.();
+      ok = true;
+    } catch { /* ignore */ }
+  }
+  if (!ok && tvResumeResetAttempt < 1) {
+    tvResumeResetAttempt += 1;
+    try {
+      airtunes.reset();
+      ok = true;
+    } catch { /* ignore */ }
+  }
+  if (ok) {
+    lastTvAutoResumeAt = now;
+    tvResumeResetAttempt = 0;
+    healthLog('recovered', 'tv_pause_auto_resume');
+  }
+}
+
 function onAirPlaySessionReady() {
   if (pendingAirPlayReconnect) {
     pendingAirPlayReconnect = false;
@@ -304,7 +355,8 @@ function writeAlignedAudio(chunk) {
   }
 
   const stashFrames = Math.floor(stash.length / PCM_FRAME_BYTES);
-  if (stashFrames > 4) {
+  const pcmPressureThreshold = getPrebufferFrames() + 4;
+  if (stashFrames > pcmPressureThreshold) {
     if (!pcmBackpressureActive) {
       pcmBackpressureActive = true;
       healthLog('pcm_backpressure', `stash holds ${stashFrames} frames`);
@@ -440,6 +492,15 @@ log(
   `Latency target ~${LATENCY_MS} ms (prebuffer ${BASE_PREBUFFER_FRAMES} frames, rtp buffer ${PACKETS_IN_BUFFER} packets, ` +
     `preset=${STREAMING_PRESET} stability_adapt=${STABILITY_ADAPT ? 1 : 0}).`,
 );
+
+global.__win2apTvEventCallback = (kind) => {
+  if (kind !== 'pause') return;
+  if (tvResumeTimer) clearTimeout(tvResumeTimer);
+  tvResumeTimer = setTimeout(() => {
+    tvResumeTimer = null;
+    resumeTvPlayback();
+  }, 300);
+};
 
 airtunes.add(host, deviceOptions(), 2, txt);
 

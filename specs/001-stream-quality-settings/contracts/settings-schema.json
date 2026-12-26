@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://win2ap.local/schemas/settings.json",
+  "title": "win2ap user settings (partial — streaming extensions)",
+  "type": "object",
+  "properties": {
+    "lastReceiverHost": { "type": ["string", "null"] },
+    "lastReceiverPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "lastReceiverName": { "type": ["string", "null"] },
+    "muteLocalSpeakers": { "type": "boolean" },
+    "renderDeviceId": { "type": ["string", "null"] },
+    "useVirtualOutput": { "type": "boolean" },
+    "streamingQualityPreset": {
+      "type": "string",
+      "enum": ["balanced", "fidelity", "stable"],
+      "default": "balanced",
+      "description": "Buffering profile for the AirPlay sender"
+    },
+    "playbackDelayMs": {
+      "type": "integer",
+      "minimum": 30,
+      "maximum": 500,
+      "default": 80,
+      "description": "Scheduling lead time in milliseconds"
+    }
+  },
+  "additionalProperties": true
+}

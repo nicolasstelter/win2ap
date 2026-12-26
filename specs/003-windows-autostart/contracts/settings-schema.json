@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://win2ap.local/schemas/settings-autostart.json",
+  "title": "win2ap user settings (partial — auto-start)",
+  "type": "object",
+  "properties": {
+    "startWithWindows": {
+      "type": "boolean",
+      "default": false,
+      "description": "Last successful user choice for sign-in launch; effective launch is controlled by HKCU Run value win2ap"
+    }
+  },
+  "additionalProperties": true
+}
