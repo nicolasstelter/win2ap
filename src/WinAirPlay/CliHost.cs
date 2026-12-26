@@ -8,6 +8,8 @@ internal static class CliHost
 {
     public static async Task<int> RunAsync(string[] args, CancellationToken ct = default)
     {
+        NativeConsole.EnsureForCli();
+
         if (args.Length == 0)
             return Usage();
 

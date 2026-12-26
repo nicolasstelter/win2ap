@@ -409,7 +409,7 @@ internal sealed class AirPlayStreamSession : IAsyncDisposable
         Process.Start(new ProcessStartInfo
         {
             FileName = "powershell.exe",
-            Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -ReceiverAddress {host}",
+            Arguments = $"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{script}\" -ReceiverAddress {host}",
             UseShellExecute = true,
             Verb = "runas",
         });

@@ -22,9 +22,13 @@ Copy-Item scripts\* release\scripts\ -Force
 
 ## Usage
 
+Double-click `release\win2ap.exe` (or pin it to Start / sign-in) for the tray app — no terminal window.
+
+CLI (from PowerShell or cmd):
+
 ```powershell
 cd release
-.\win2ap.exe              # system tray app
+.\win2ap.exe              # same as double-click (tray only)
 .\win2ap.exe discover       # scan for receivers
 .\win2ap.exe stream --pick  # CLI stream with picker
 .\win2ap.exe firewall <ip>  # fix Windows UDP firewall (admin)
