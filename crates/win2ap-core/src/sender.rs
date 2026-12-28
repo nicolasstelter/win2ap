@@ -46,6 +46,8 @@ impl AirPlaySender {
             on_log(&format!("Submitting pairing code {pin}…"));
             let cred = channel.show_and_pair_hap(&pin, &mut OsRng)?;
             save_credentials(cfg.host, cfg.port, &cred)?;
+            channel.authenticate(Auth::Stored(&cred), &mut OsRng)?;
+            on_log("Pair-verify on this connection.");
         } else {
             channel.show_pin(PinKind::Hap)?;
             on_log("NEED_PIN");
@@ -54,6 +56,8 @@ impl AirPlaySender {
             on_log(&format!("Submitting pairing code {pin}…"));
             let cred = channel.pair_hap(pin.trim(), &mut OsRng)?;
             save_credentials(cfg.host, cfg.port, &cred)?;
+            channel.authenticate(Auth::Stored(&cred), &mut OsRng)?;
+            on_log("Pair-verify on this connection.");
         }
 
         let _session = channel.start_media_session()?;

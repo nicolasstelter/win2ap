@@ -32,15 +32,13 @@ fn main() -> anyhow::Result<()> {
         .connect()
         .map_err(|e| anyhow::anyhow!("connect: {e}"))?;
 
-    if let Some(creds) = load_credentials(&host, port) {
-        channel.authenticate(Auth::Stored(&creds), &mut OsRng)?;
-        println!("Using saved pairing.");
-        save_credentials(&host, port, &creds)?;
-        println!("Migrated pairing file to Rust storage format.");
+    let creds = if let Some(stored) = load_credentials(&host, port) {
+        stored
     } else if let Some(code) = pin {
         let cred = channel.show_and_pair_hap(&code, &mut OsRng)?;
         save_credentials(&host, port, &cred)?;
         println!("Paired with supplied PIN.");
+        cred
     } else {
         channel.show_pin(PinKind::Hap)?;
         println!("Enter PIN shown on TV:");
@@ -49,7 +47,11 @@ fn main() -> anyhow::Result<()> {
         let cred = channel.pair_hap(buf.trim(), &mut OsRng)?;
         save_credentials(&host, port, &cred)?;
         println!("Paired.");
-    }
+        cred
+    };
+
+    channel.authenticate(Auth::Stored(&creds), &mut OsRng)?;
+    println!("Pair-verified (encrypted control channel).");
 
     let _session = channel.start_media_session()?;
     println!(
