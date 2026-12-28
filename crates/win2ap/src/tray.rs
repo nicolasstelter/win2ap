@@ -298,6 +298,9 @@ fn stream_menu_key(r: &RaopReceiver) -> String {
 }
 
 fn load_icon(file: &str) -> anyhow::Result<Icon> {
+    if let Ok(icon) = load_icon_embedded(file) {
+        return Ok(icon);
+    }
     let paths = [
         PathBuf::from("crates/win2ap/assets").join(file),
         PathBuf::from("assets").join(file),
@@ -306,15 +309,29 @@ fn load_icon(file: &str) -> anyhow::Result<Icon> {
         return Icon::from_path(path, None).context("icon from path");
     }
     if let Ok(exe) = std::env::current_exe() {
-        let beside = exe
-            .parent()
-            .map(|p| p.join("Assets").join(file))
-            .filter(|p| p.is_file());
-        if let Some(path) = beside {
-            return Icon::from_path(path, None).context("icon beside exe");
+        if let Some(dir) = exe.parent() {
+            for sub in ["assets", "Assets"] {
+                let path = dir.join(sub).join(file);
+                if path.is_file() {
+                    return Icon::from_path(path, None).context("icon beside exe");
+                }
+            }
         }
     }
     anyhow::bail!("missing tray icon {file}");
+}
+
+fn load_icon_embedded(file: &str) -> anyhow::Result<Icon> {
+    let bytes: &[u8] = match file {
+        "tray.ico" => include_bytes!("../assets/tray.ico"),
+        "tray-streaming.ico" => include_bytes!("../assets/tray-streaming.ico"),
+        _ => anyhow::bail!("unknown icon {file}"),
+    };
+    let img = image::load_from_memory(bytes)
+        .with_context(|| format!("decode {file}"))?
+        .into_rgba8();
+    let (width, height) = img.dimensions();
+    Icon::from_rgba(img.into_raw(), width, height).context("tray Icon::from_rgba")
 }
 
 fn apply_startup_registration(settings: &AppSettings) {

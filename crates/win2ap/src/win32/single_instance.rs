@@ -24,3 +24,23 @@ pub fn try_acquire() -> bool {
     }
     true
 }
+
+pub fn notify_already_running() {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
+
+    const TEXT: &str = "win2ap is already running. Check the notification area (system tray).";
+    let wide: Vec<u16> = TEXT.encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "win2ap"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            PCWSTR::from_raw(wide.as_ptr()),
+            PCWSTR::from_raw(title.as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}

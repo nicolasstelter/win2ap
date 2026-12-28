@@ -13,6 +13,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         if !win32::single_instance::try_acquire() {
+            win32::single_instance::notify_already_running();
             return;
         }
         if let Err(e) = tray::run_tray() {
