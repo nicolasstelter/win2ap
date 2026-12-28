@@ -1,83 +1,58 @@
 ---
 name: win2ap-rebuild
 description: >-
-  Rebuild win2ap release binaries (win2ap.exe, win2ap-capture.exe) and refresh
-  Node scripts in release/scripts. Use when the user asks to rebuild, publish,
-  refresh release, or after C#/JS changes to the streaming stack.
+  Rebuild win2ap release binary (win2ap.exe) and copy setup-firewall.ps1 into
+  release/scripts. Use after Rust changes to win2ap-core or the win2ap crate.
 ---
 
-# win2ap rebuild
+# win2ap rebuild (Rust)
 
 ## When to use
 
 - User says **rebuild**, **publish**, **update release**, or **refresh win2ap**
-- After editing `src/WinAirPlay/`, `src/WinAirPlay.Capture/`, or `scripts/`
+- After editing `crates/win2ap-core/` or `crates/win2ap/`
 
 ## Prerequisites
 
-- Repo root: directory containing `package.json` and `src/WinAirPlay/`
-- [.NET 8 SDK](https://dotnet.microsoft.com/download)
-- [Node.js](https://nodejs.org/) on PATH
+- Repo root (contains root `Cargo.toml`)
+- Rust 1.89+ (`rust-toolchain.toml`)
 
-## Steps (run from repo root)
+## Steps (from repo root)
 
-Run in order. Use the Shell tool; do not only tell the user to run commands.
-
-0. **Stop running app** (publish overwrites `release\win2ap.exe`; a locked file fails the build):
+0. **Stop running app** (optional but avoids file locks):
 
    ```powershell
-   Stop-Process -Name win2ap,win2ap-capture -Force -ErrorAction SilentlyContinue
+   Stop-Process -Name win2ap -Force -ErrorAction SilentlyContinue
    Start-Sleep -Seconds 1
    ```
 
-   If publish still reports *Access denied* on `release\win2ap.exe`, ask the user to exit the tray icon, then retry.
-
-1. **Node dependencies** (runs `postinstall` → `scripts/patch-airplay-lib.js`):
+1. **Release build**:
 
    ```powershell
-   npm install
+   cargo build --release -p win2ap
    ```
 
-2. **Publish tray/CLI app** → `release\win2ap.exe`:
-
-   ```powershell
-   dotnet publish src/WinAirPlay/WinAirPlay.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o release
-   ```
-
-3. **Publish capture helper** → `release\win2ap-capture.exe`:
-
-   ```powershell
-   dotnet publish src/WinAirPlay.Capture/WinAirPlay.Capture.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o release
-   ```
-
-4. **Copy sender scripts** (includes `airplay-send.js`):
+2. **Stage release folder**:
 
    ```powershell
    New-Item -ItemType Directory -Force -Path release\scripts | Out-Null
-   Copy-Item scripts\* release\scripts\ -Force
+   Copy-Item target\release\win2ap.exe release\ -Force
+   Copy-Item scripts\setup-firewall.ps1 release\scripts\ -Force
    ```
 
-5. **Verify** (optional but recommended):
+3. **Verify**:
 
    ```powershell
-   Test-Path release\win2ap.exe; Test-Path release\win2ap-capture.exe; Test-Path release\scripts\airplay-send.js
+   Test-Path release\win2ap.exe; Test-Path release\scripts\setup-firewall.ps1
+   .\release\win2ap.exe help
    ```
 
-## Failure notes
-
-| Issue | Action |
-|-------|--------|
-| Publish fails with file locked | Ask user to exit tray `win2ap.exe` and stop any `stream` session, then retry publish |
-| Missing `node_modules` | Re-run `npm install` |
-| AirPlay pairing issues after update | Unrelated to build; pairings live in `%LOCALAPPDATA%\win2ap\pairings\` |
-
-## One-liner (same steps)
+## One-liner
 
 ```powershell
-npm install; dotnet publish src/WinAirPlay/WinAirPlay.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o release; dotnet publish src/WinAirPlay.Capture/WinAirPlay.Capture.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o release; New-Item -ItemType Directory -Force -Path release\scripts | Out-Null; Copy-Item scripts\* release\scripts\ -Force
+cargo build --release -p win2ap; New-Item -ItemType Directory -Force -Path release\scripts | Out-Null; Copy-Item target\release\win2ap.exe release\ -Force; Copy-Item scripts\setup-firewall.ps1 release\scripts\ -Force
 ```
 
 ## Report to user
 
-- Confirm all three artifacts exist under `release\`
-- Note they should restart the tray app from `release\win2ap.exe` to pick up changes
+Paths to `release\win2ap.exe` and remind them pairing lives in `%LOCALAPPDATA%\win2ap\pairings\`.

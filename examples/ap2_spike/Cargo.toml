@@ -1,0 +1,18 @@
+[package]
+name = "ap2_spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "ap2_spike"
+path = "src/main.rs"
+
+[dependencies]
+win2ap-core = { path = "../../crates/win2ap-core" }
+cidermill-airplay = { workspace = true }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = "0.3"

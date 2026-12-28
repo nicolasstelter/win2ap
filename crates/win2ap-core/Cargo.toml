@@ -1,0 +1,26 @@
+[package]
+name = "win2ap-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+mdns-sd = { workspace = true }
+windows = { workspace = true }
+windows-core = "0.59"
+wasapi = { workspace = true }
+cidermill-airplay = { workspace = true }
+rand = { workspace = true }
+crossbeam-channel = { workspace = true }
+parking_lot = { workspace = true }
+rubato = { workspace = true }
+alac = { workspace = true }
+dirs = { workspace = true }
+
+[dev-dependencies]

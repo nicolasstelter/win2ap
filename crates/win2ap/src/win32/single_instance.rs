@@ -1,0 +1,26 @@
+use std::sync::Mutex;
+
+static LOCK: Mutex<()> = Mutex::new(());
+static NAME: &str = "win2ap-SingleInstance-{A3F2C8E1-4B9D-4F6A-9E2C-1D0B7A5E8F44}";
+
+pub fn try_acquire() -> bool {
+    use windows::Win32::Foundation::GetLastError;
+    use windows::Win32::Foundation::ERROR_ALREADY_EXISTS;
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::core::PCWSTR;
+
+    let _guard = LOCK.lock().unwrap();
+    let wide: Vec<u16> = NAME.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let h = CreateMutexW(None, true, PCWSTR::from_raw(wide.as_ptr()));
+        let Ok(h) = h else {
+            return false;
+        };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+            return false;
+        }
+        let _ = h;
+    }
+    true
+}

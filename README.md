@@ -5,76 +5,60 @@ Stream **Windows system audio** to AirPlay 2 receivers (Apple TV, HomePod, etc.)
 ## Requirements
 
 - Windows 10 1809+ (64-bit)
-- [.NET 8 SDK](https://dotnet.microsoft.com/download) (to build)
-- [Node.js](https://nodejs.org/) (for the AirPlay sender)
+- [Rust toolchain](https://rustup.rs/) 1.89+ (to build)
 - PC and receiver on the same LAN
+- **[VB-Audio Virtual Cable](https://vb-audio.com/Cable/)** recommended (default routing mode switches Windows output to the cable and captures it)
 
-## Setup
+## Build
 
 ```powershell
 git clone https://github.com/nicolasstelter/win2ap.git
 cd win2ap
-npm install
-dotnet publish src/WinAirPlay/WinAirPlay.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o release
-dotnet publish src/WinAirPlay.Capture/WinAirPlay.Capture.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o release
-Copy-Item scripts\* release\scripts\ -Force
+cargo build --release -p win2ap
+New-Item -ItemType Directory -Force -Path release\scripts | Out-Null
+Copy-Item target\release\win2ap.exe release\
+Copy-Item scripts\setup-firewall.ps1 release\scripts\
 ```
+
+No Node.js or .NET required to **run** the release binary.
+
+After upgrading from older C#/Node builds, **re-pair receivers once** (pairings live under `%LOCALAPPDATA%\win2ap\pairings\`).
 
 ## Usage
 
-Double-click `release\win2ap.exe` for the tray app — no terminal window.
+Double-click `release\win2ap.exe` for the tray app.
 
-Open **Settings…** from the tray menu for streaming quality, PC audio routing, mute, **Start with Windows**, **Show in taskbar**, firewall help, and the log file.
+**Settings…** covers streaming quality, VB-Cable vs direct loopback, mute, **Start with Windows**, firewall help, and the log file.
 
-CLI (from PowerShell or cmd):
+CLI:
 
 ```powershell
 cd release
-.\win2ap.exe              # same as double-click (tray only)
-.\win2ap.exe discover       # scan for receivers
-.\win2ap.exe stream --pick  # CLI stream with picker
-.\win2ap.exe firewall <ip>  # fix Windows UDP firewall (admin)
+.\win2ap.exe discover
+.\win2ap.exe stream --pick
+.\win2ap.exe stream 192.168.1.10 --delay-ms 120 --quality stable
+.\win2ap.exe firewall 192.168.1.10
+.\win2ap.exe help
 ```
-
-1. Right-click the tray icon → **Stream to…** → pick your Apple TV  
-2. Enter the 4-digit PIN shown on the TV (only needed once — pairing is saved under `%LOCALAPPDATA%\win2ap\pairings\`)  
-3. In **Settings…**, keep **Mute PC speakers** unchecked if the TV stays silent  
 
 Logs: `%LOCALAPPDATA%\win2ap\stream.log`  
 Settings: `%LOCALAPPDATA%\win2ap\settings.json`
 
-### Streaming quality and delay
+### Streaming quality
 
-In **Settings…** → *Streaming quality*:
+- **Playback delay** (30–500 ms, default 80)
+- **Presets**: `balanced`, `fidelity` (responsive), `stable` (smooth)
 
-- **Playback delay** (30–500 ms, default 80): tune lip-sync with TV video or add buffer on weak Wi‑Fi.
-- **Quality preset**: *Balanced* (default), *Responsive* (less buffering), or *Smooth* (more buffering).
+**Precedence**: CLI `--delay-ms` / `--quality` → saved `settings.json` → defaults.
 
-Changes apply when you **start or restart** streaming.
+### Stability benchmark (manual)
 
-The default **Balanced** preset is tuned for iPhone-like stability on typical home Wi‑Fi. To compare against an iPhone on the same receiver, see `specs/002-iphone-stream-stability/contracts/stability-benchmark.md`. Stream health episodes are written to `stream.log` as `[health] episode=…` lines.
+Before treating a build as production-ready on your LAN, run [`specs/002-iphone-stream-stability/contracts/stability-benchmark.md`](specs/002-iphone-stream-stability/contracts/stability-benchmark.md) against your Apple TV.
 
-CLI overrides (one session only):
+### AirPlay spike
 
-```powershell
-.\win2ap.exe stream 192.168.1.10 --delay-ms 120 --quality stable
-```
-
-**Precedence**: CLI flags → saved settings (`settings.json`) → defaults (80 ms / balanced, RTP lead 4410 frames). Tray changes are not overridden by leftover `WIN2AP_*` variables in your shell profile.
-
-### Advanced tuning (optional)
-
-```powershell
-$env:WIN2AP_LATENCY_MS = "80"
-$env:WIN2AP_LATENCY_FRAMES = "3528"
-$env:WIN2AP_PREBUFFER_FRAMES = "1"
-$env:WIN2AP_QUALITY_PRESET = "balanced"
-.\win2ap.exe
-```
+See [`docs/SPIKE.md`](docs/SPIKE.md) and `cargo run -p ap2_spike -- <host>` for pairing-only checks.
 
 ## License
 
-[MIT](LICENSE) for win2ap’s own code. Third-party components (including
-**AGPL-3.0** for [@lox-audioserver/node-airplay-sender](https://github.com/lox-audioserver/node-airplay-sender))
-are listed in [NOTICE](NOTICE). Uses vendored
-[TuneBladePi.Core](https://github.com/guinic/TuneBladePi) for discovery and capture.
+[MIT](LICENSE) for win2ap application code. The AirPlay sender crate **cidermill-airplay** is GPL-family; see [NOTICE](NOTICE) for the full third-party list.

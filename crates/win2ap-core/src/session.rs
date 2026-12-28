@@ -1,0 +1,332 @@
+use crate::audio::{
+    default_device, LoopbackCapture, VirtualOutput,
+};
+use crate::audio::mute::LocalMute;
+use crate::discovery::{self, RaopReceiver};
+use crate::health::HealthCounters;
+use crate::paths::AppPaths;
+use crate::profile::{EffectiveStreamProfile, StreamProfileOverrides, StreamingProfileResolver};
+use crate::sender::{load_credentials, AirPlaySender, SenderConfig};
+use crate::settings::AppSettings;
+use crossbeam_channel::{bounded, Receiver, Sender};
+use parking_lot::Mutex;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamPhase {
+    Idle,
+    Pairing,
+    Streaming,
+    Stopping,
+    Error,
+}
+
+pub struct StreamSession {
+    inner: Arc<SessionInner>,
+}
+
+struct SessionInner {
+    phase: Mutex<StreamPhase>,
+    stop: Arc<AtomicBool>,
+    pin_tx: Mutex<Option<Sender<String>>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    capture: Mutex<Option<LoopbackCapture>>,
+    saved_default: Mutex<Option<String>>,
+    health: Mutex<HealthCounters>,
+    started_at: Mutex<Option<Instant>>,
+    active_profile: Mutex<Option<EffectiveStreamProfile>>,
+    session_id: Mutex<Option<String>>,
+    mute: Mutex<Option<LocalMute>>,
+    log_subs: Mutex<Vec<Sender<String>>>,
+}
+
+impl StreamSession {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(SessionInner {
+                phase: Mutex::new(StreamPhase::Idle),
+                stop: Arc::new(AtomicBool::new(false)),
+                pin_tx: Mutex::new(None),
+                worker: Mutex::new(None),
+                capture: Mutex::new(None),
+                saved_default: Mutex::new(None),
+                health: Mutex::new(HealthCounters::default()),
+                started_at: Mutex::new(None),
+                active_profile: Mutex::new(None),
+                session_id: Mutex::new(None),
+                mute: Mutex::new(None),
+                log_subs: Mutex::new(Vec::new()),
+            }),
+        }
+    }
+
+    pub fn phase(&self) -> StreamPhase {
+        *self.inner.phase.lock()
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(self.phase(), StreamPhase::Pairing | StreamPhase::Streaming)
+    }
+
+    pub fn subscribe_logs(&self) -> Receiver<String> {
+        let (tx, rx) = bounded(256);
+        self.inner.log_subs.lock().push(tx);
+        rx
+    }
+
+    fn emit_log(&self, line: &str) {
+        log_to_file(line);
+        if line.starts_with("[health]") {
+            self.inner.health.lock().record_line(line);
+        }
+        for s in self.inner.log_subs.lock().iter() {
+            let _ = s.try_send(line.to_string());
+        }
+    }
+
+    pub fn start(
+        &self,
+        host: String,
+        port: u16,
+        pin: Option<String>,
+        _name: String,
+        mute_local: bool,
+        use_virtual_output: bool,
+        render_device_id: Option<String>,
+        settings: &AppSettings,
+        overrides: Option<StreamProfileOverrides>,
+    ) -> anyhow::Result<()> {
+        if self.is_active() {
+            anyhow::bail!("Already streaming.");
+        }
+        self.inner.stop.store(false, Ordering::SeqCst);
+        let profile = StreamingProfileResolver::resolve(settings, overrides.as_ref());
+        *self.inner.active_profile.lock() = Some(profile.clone());
+        let sid = format!("{:08x}", rand::random::<u32>());
+        *self.inner.session_id.lock() = Some(sid.clone());
+        *self.inner.started_at.lock() = Some(Instant::now());
+        *self.inner.health.lock() = HealthCounters::default();
+        *self.inner.phase.lock() = StreamPhase::Pairing;
+
+        self.emit_log(&format!("--- session start id={sid} ---"));
+        self.emit_log(&profile.summary_line());
+
+        let txt = tokio::runtime::Runtime::new()?
+            .block_on(discovery::discover(Duration::from_secs(4)))?;
+        if discovery::txt_for_host(&txt, &host, port).is_empty() {
+            self.emit_log("Warning: no mDNS TXT records — discovery may have failed.");
+        }
+
+        let capture_id = resolve_capture_id(
+            use_virtual_output,
+            render_device_id.as_deref(),
+            &mut *self.inner.saved_default.lock(),
+            |m| self.emit_log(m),
+        )?;
+
+        let (pin_tx, pin_rx) = bounded::<String>(1);
+        *self.inner.pin_tx.lock() = Some(pin_tx.clone());
+        if let Some(p) = pin {
+            let _ = pin_tx.send(p);
+        }
+
+        let mut capture = LoopbackCapture::start(capture_id.as_deref())?;
+        let pcm_rx = capture.take_receiver();
+        *self.inner.capture.lock() = Some(capture);
+
+        if mute_local {
+            self.emit_log(
+                "Note: muting PC speakers can silence the AirPlay stream on some PCs — leave unchecked if TV is quiet.",
+            );
+            if let Ok(m) = LocalMute::try_mute_default() {
+                *self.inner.mute.lock() = Some(m);
+                self.emit_log("Muted local speakers.");
+            }
+        }
+
+        let creds = load_credentials(&host, port);
+        if creds.is_some() {
+            self.emit_log("Using saved pairing.");
+        }
+
+        *self.inner.phase.lock() = StreamPhase::Streaming;
+        self.emit_log("Streaming PC audio to Apple TV.");
+
+        let inner = Arc::clone(&self.inner);
+        let log_session = self.clone();
+        let log_err = self.clone();
+        let host_c = host.clone();
+        let profile_c = profile.clone();
+        let stop_flag = Arc::clone(&inner.stop);
+        inner.stop.store(false, Ordering::SeqCst);
+
+        let handle = std::thread::spawn(move || {
+            let result = AirPlaySender::run(
+                SenderConfig {
+                    host: &host_c,
+                    port,
+                    name: "win2ap",
+                    credentials: creds,
+                    profile: &profile_c,
+                    pin: None,
+                },
+                pcm_rx,
+                pin_rx,
+                stop_flag,
+                move |line| log_session.emit_log(line),
+            );
+            if let Err(e) = result {
+                log_err.emit_log(&format!("Error: {e:#}"));
+                *inner.phase.lock() = StreamPhase::Error;
+            }
+        });
+        *self.inner.worker.lock() = Some(handle);
+        Ok(())
+    }
+
+    pub fn submit_pin(&self, pin: String) -> anyhow::Result<()> {
+        if let Some(tx) = self.inner.pin_tx.lock().as_ref() {
+            tx.send(pin)?;
+            self.emit_log("Sent pairing code to sender.");
+        }
+        Ok(())
+    }
+
+    pub fn stop(&self) -> anyhow::Result<()> {
+        if self.phase() == StreamPhase::Idle || self.phase() == StreamPhase::Stopping {
+            return Ok(());
+        }
+        *self.inner.phase.lock() = StreamPhase::Stopping;
+        self.write_session_summary();
+        self.inner.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.inner.worker.lock().take() {
+            let _ = h.join();
+        }
+        *self.inner.capture.lock() = None;
+        if let Some(m) = self.inner.mute.lock().take() {
+            let _ = m.restore();
+        }
+        if let Some(saved) = self.inner.saved_default.lock().take() {
+            match default_device::try_set_default_render(&saved) {
+                Ok(()) => self.emit_log("Restored previous Windows output device."),
+                Err(e) => self.emit_log(&format!(
+                    "Warning: could not restore previous output device ({e:#})."
+                )),
+            }
+        }
+        *self.inner.phase.lock() = StreamPhase::Idle;
+        self.emit_log("Stopped.");
+        Ok(())
+    }
+
+    fn write_session_summary(&self) {
+        let duration = self
+            .inner
+            .started_at
+            .lock()
+            .as_ref()
+            .map(|s| s.elapsed().as_secs())
+            .unwrap_or(0);
+        let health = self.inner.health.lock();
+        let profile = self
+            .inner
+            .active_profile
+            .lock()
+            .as_ref()
+            .map(|p| p.summary_line())
+            .unwrap_or_else(|| "stream profile: (unknown)".into());
+        let suffix = health.summary_suffix(&profile);
+        let line = suffix.replace("{duration}", &duration.to_string());
+        log_to_file(&line);
+    }
+}
+
+impl Clone for StreamSession {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl Default for StreamSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn resolve_capture_id(
+    use_virtual_output: bool,
+    render_device_id: Option<&str>,
+    saved_default: &mut Option<String>,
+    mut log: impl FnMut(&str),
+) -> anyhow::Result<Option<String>> {
+    if use_virtual_output {
+        let cable = VirtualOutput::find_virtual_cable()?.ok_or_else(|| {
+            anyhow::anyhow!(
+                "Virtual output device not found. Install VB-Audio Virtual Cable, then reboot or replug audio."
+            )
+        })?;
+        *saved_default = default_device::get_default_render_id()?;
+        if let Err(e) = default_device::try_set_default_render(&cable.id) {
+            log(&format!(
+                "Warning: could not switch Windows output ({e:#}). Set “{}” manually in Sound settings.",
+                cable.name
+            ));
+        } else {
+            log(&format!(
+                "Windows output set to {} — apps should play audio there.",
+                cable.name
+            ));
+        }
+        log(&format!(
+            "Capture source: {}",
+            default_device::describe_device(&cable.id)
+        ));
+        return Ok(Some(cable.id));
+    }
+    let id = render_device_id.map(|s| s.to_string());
+    log(&match id.as_deref() {
+        None => "Capture source: Windows default output".into(),
+        Some(i) => format!("Capture source: {}", default_device::describe_device(i)),
+    });
+    Ok(id)
+}
+
+pub fn log_to_file(line: &str) {
+    let path = AppPaths::log_file();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let timestamp = chrono_lite_timestamp();
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "[{timestamp}] {line}");
+    }
+}
+
+fn chrono_lite_timestamp() -> String {
+    use std::time::SystemTime;
+    let dur = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = dur.as_secs();
+    let h = (secs / 3600 % 24) as u32;
+    let m = (secs / 60 % 60) as u32;
+    let s = (secs % 60) as u32;
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+pub async fn discover_receivers() -> anyhow::Result<Vec<RaopReceiver>> {
+    discovery::discover(std::time::Duration::from_secs(4)).await
+}
+
+pub fn test_connection(host: &str, port: u16) -> anyhow::Result<bool> {
+    use std::net::TcpStream;
+    let addr: std::net::SocketAddr = format!("{host}:{port}").parse()?;
+    Ok(TcpStream::connect_timeout(&addr, Duration::from_secs(5)).is_ok())
+}

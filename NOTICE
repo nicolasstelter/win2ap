@@ -1,42 +1,30 @@
 win2ap — third-party components
 ================================
 
-This project combines several open-source libraries. Distribution or
-modification of win2ap may be subject to the licenses below in addition to
-the MIT License in LICENSE (win2ap's own C# / script code).
+Distribution of win2ap may be subject to the licenses below in addition to the
+MIT License in LICENSE (win2ap application sources in this repository).
 
-Runtime and build dependencies
-------------------------------
+Rust runtime (see `Cargo.lock`)
+-------------------------------
 
-TuneBladePi.Core (vendored)
-  Source: https://github.com/guinic/TuneBladePi
-  Location in tree: _vendor/TuneBladePi/src/TuneBladePi.Core/
-  Used for: mDNS AirPlay discovery, WASAPI loopback capture, legacy RAOP CLI path.
+cidermill-airplay
+  License: GPL (see crate metadata)
+  Source: https://crates.io/crates/cidermill-airplay
+  Used for: AirPlay 2 HAP pairing and ALAC realtime streaming.
 
-@lox-audioserver/node-airplay-sender
-  License: GNU Affero General Public License v3.0 (AGPL-3.0)
-  Source: https://github.com/lox-audioserver/node-airplay-sender
-  Used for: AirPlay 2 pairing and audio streaming (Node.js sender).
+Key transitive crates include (non-exhaustive): wasapi, mdns-sd, alac, rubato,
+ring / crypto crates, egui/eframe/winit/tray-icon for the Windows UI.
 
-NAudio
-  License: MIT
-  Source: https://github.com/naudio/NAudio
-  Used for: Windows audio device APIs (via TuneBladePi.Core / win2ap).
+Other components
+----------------
 
-Node.js npm dependencies (see package-lock.json), including notably:
-  bonjour-service — MIT
-  ffmpeg-static — GPL-3.0-or-later (bundled ffmpeg binary when installed via npm)
+setup-firewall.ps1 — MIT-style project script (see repo LICENSE).
 
-Patches
--------
-
-scripts/patch-airplay-lib.js applies local changes to node-airplay-sender at
-npm install time. Redistributors must comply with AGPL-3.0 for the modified
-sender code where applicable.
+VB-Audio Virtual Cable — third-party driver; not bundled. Users install from
+https://vb-audio.com/Cable/
 
 Disclaimer
 ----------
 
 This notice is for attribution and convenience only. For redistribution,
-consult the full license texts of each dependency and, if needed, qualified
-legal advice.
+consult LICENSE, this file, and the license of each dependency in Cargo.lock.

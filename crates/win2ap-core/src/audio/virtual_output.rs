@@ -1,0 +1,20 @@
+use super::devices::{list_render_devices, RenderDevice};
+
+pub const INSTALL_URL: &str = "https://vb-audio.com/Cable/";
+
+pub struct VirtualOutput;
+
+impl VirtualOutput {
+    pub fn find_virtual_cable() -> anyhow::Result<Option<RenderDevice>> {
+        let devices = list_render_devices()?;
+        Ok(devices
+            .into_iter()
+            .find(|d| is_virtual_cable(&d.name))
+            .map(|d| RenderDevice { is_default: false, ..d }))
+    }
+}
+
+fn is_virtual_cable(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains("cable input") || n.contains("vb-audio virtual cable")
+}

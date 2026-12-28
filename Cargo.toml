@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/win2ap-core",
+    "crates/win2ap",
+    "examples/ap2_spike",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.89"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+mdns-sd = "0.13"
+windows = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+] }
+wasapi = "0.16"
+cidermill-airplay = "0.11"
+rand = "0.8"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+rubato = "0.16"
+alac = "0.5"
+dirs = "6"
+open = "5"
+tray-icon = "0.19"
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }

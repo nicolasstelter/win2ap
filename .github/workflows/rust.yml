@@ -1,0 +1,22 @@
+name: Rust
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.89.0
+      - name: Build
+        run: cargo build --release -p win2ap -p win2ap-core
+      - name: Test
+        run: cargo test -p win2ap-core
+      - name: Spike example builds
+        run: cargo build -p ap2_spike

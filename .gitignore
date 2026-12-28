@@ -13,3 +13,8 @@ release/
 # Local debug logs
 *.txt
 !scripts/**/*.txt
+
+
+# Added by cargo
+
+/target

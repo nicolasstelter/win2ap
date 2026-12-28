@@ -1,0 +1,99 @@
+use crate::paths::AppPaths;
+use crate::profile::StreamingProfileResolver;
+use serde::{Deserialize, Serialize};
+use std::fs;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_receiver_host: Option<String>,
+    #[serde(default = "default_port")]
+    pub last_receiver_port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_receiver_name: Option<String>,
+    #[serde(default)]
+    pub mute_local_speakers: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render_device_id: Option<String>,
+    #[serde(default = "default_virtual")]
+    pub use_virtual_output: bool,
+    #[serde(default = "default_preset")]
+    pub streaming_quality_preset: String,
+    #[serde(default = "default_delay")]
+    pub playback_delay_ms: i32,
+    #[serde(default)]
+    pub start_with_windows: bool,
+    #[serde(default)]
+    pub show_in_taskbar: bool,
+}
+
+fn default_port() -> u16 {
+    7000
+}
+fn default_virtual() -> bool {
+    true
+}
+fn default_preset() -> String {
+    "balanced".into()
+}
+fn default_delay() -> i32 {
+    StreamingProfileResolver::DEFAULT_DELAY_MS
+}
+
+impl AppSettings {
+    pub fn load() -> Self {
+        let path = AppPaths::settings_file();
+        let mut s = if path.is_file() {
+            match fs::read_to_string(&path) {
+                Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+                Err(_) => Self::default(),
+            }
+        } else {
+            Self::default()
+        };
+        s.normalize();
+        s
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = AppPaths::settings_file();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let text = serde_json::to_string_pretty(self)?;
+        fs::write(path, text)
+    }
+
+    pub fn normalize(&mut self) {
+        if !StreamingProfileResolver::is_valid_preset(&self.streaming_quality_preset) {
+            self.streaming_quality_preset = "balanced".into();
+        }
+        if !StreamingProfileResolver::is_valid_delay(self.playback_delay_ms) {
+            self.playback_delay_ms = StreamingProfileResolver::DEFAULT_DELAY_MS;
+        }
+    }
+
+    pub fn copy_from(&mut self, other: &AppSettings) {
+        *self = other.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_json_camel_case() {
+        let s = AppSettings {
+            last_receiver_host: Some("192.168.1.1".into()),
+            playback_delay_ms: 80,
+            use_virtual_output: true,
+            ..Default::default()
+        };
+        let j = serde_json::to_string(&s).unwrap();
+        assert!(j.contains("useVirtualOutput"));
+        let back: AppSettings = serde_json::from_str(&j).unwrap();
+        assert_eq!(back.playback_delay_ms, 80);
+    }
+}
