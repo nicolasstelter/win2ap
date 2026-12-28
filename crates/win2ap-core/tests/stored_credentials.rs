@@ -12,22 +12,22 @@ fn parse_stored_credentials_table() {
     run_credential_parse_table(&[
         CredentialParseCase {
             label: "legacy_five_part_with_label",
-            raw: &legacy_five,
+            raw: legacy_five,
             should_parse: true,
         },
         CredentialParseCase {
             label: "whitespace_trimmed_garbage",
-            raw: "  not-valid  ",
+            raw: "  not-valid  ".into(),
             should_parse: false,
         },
         CredentialParseCase {
             label: "empty",
-            raw: "",
+            raw: String::new(),
             should_parse: false,
         },
         CredentialParseCase {
             label: "random_colons",
-            raw: "a:b:c",
+            raw: "a:b:c".into(),
             should_parse: false,
         },
     ]);

@@ -1,6 +1,5 @@
 //! Shared helpers for table-driven integration tests under `tests/`.
 
-use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use tempfile::TempDir;
@@ -25,7 +24,7 @@ pub fn isolated_temp_dir() -> TempDir {
 }
 
 /// Writes `contents` into `dir` / `name` and returns the file path.
-pub fn write_temp_file(dir: &Path, name: &str, contents: &str) -> std::path::PathBuf {
+pub fn write_temp_file(dir: &TempDir, name: &str, contents: &str) -> std::path::PathBuf {
     let path = dir.path().join(name);
     std::fs::write(&path, contents).expect("write temp file");
     path
@@ -126,7 +125,7 @@ pub fn run_delay_validity_table(cases: &[DelayValidityCase]) {
 #[derive(Debug, Clone)]
 pub struct CredentialParseCase {
     pub label: &'static str,
-    pub raw: &'static str,
+    pub raw: String,
     pub should_parse: bool,
 }
 
@@ -134,7 +133,7 @@ pub fn run_credential_parse_table(cases: &[CredentialParseCase]) {
     use win2ap_core::parse_stored_credentials;
 
     for case in cases {
-        let result = parse_stored_credentials(case.raw);
+        let result = parse_stored_credentials(&case.raw);
         assert_eq!(
             result.is_ok(),
             case.should_parse,
