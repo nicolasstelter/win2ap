@@ -121,3 +121,109 @@ pub fn tray_message_for_health(line: &str) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_episode_as_str_roundtrip() {
+        let cases = [
+            (HealthEpisode::PcmBackpressure, "pcm_backpressure"),
+            (HealthEpisode::RtpBackpressure, "rtp_backpressure"),
+            (HealthEpisode::Recovered, "recovered"),
+            (HealthEpisode::Disconnect, "disconnect"),
+            (HealthEpisode::Reconnecting, "reconnecting"),
+            (HealthEpisode::GiveUp, "give_up"),
+            (HealthEpisode::StabilityTier, "stability_tier"),
+            (HealthEpisode::RtspRetry, "rtsp_retry"),
+            (HealthEpisode::TvPause, "tv_pause"),
+            (HealthEpisode::TvPlay, "tv_play"),
+        ];
+        for (ep, slug) in cases {
+            assert_eq!(ep.as_str(), slug);
+            assert!(ep.format_line("x").contains(slug));
+        }
+    }
+
+    #[test]
+    fn health_episode_format_line() {
+        let line = HealthEpisode::Disconnect.format_line("peer closed");
+        assert_eq!(
+            line,
+            "[health] episode=disconnect detail=peer closed"
+        );
+    }
+
+    #[test]
+    fn health_counters_record_and_summary() {
+        let mut c = HealthCounters::default();
+        c.record_line("[health] episode=pcm_backpressure detail=x");
+        c.record_line("[health] episode=rtp_backpressure detail=x");
+        c.record_line("[health] episode=recovered detail=x");
+        c.record_line("[health] episode=disconnect detail=x");
+        c.record_line("[health] episode=tv_pause detail=x");
+        c.record_line("not health");
+        assert_eq!(c.pcm, 1);
+        assert_eq!(c.rtp, 1);
+        assert_eq!(c.recovered, 1);
+        assert_eq!(c.disconnect, 1);
+        assert_eq!(c.tv_pause, 1);
+        let suffix = c.summary_suffix("profile=balanced");
+        assert!(suffix.contains("health_pcm=1"));
+        assert!(suffix.contains("health_rtp=1"));
+        assert!(suffix.contains("health_recovered=1"));
+        assert!(suffix.contains("health_disconnect=1"));
+        assert!(suffix.contains("health_tv_pause=1"));
+        assert!(suffix.ends_with("profile=balanced"));
+    }
+
+    #[test]
+    fn should_show_in_tray_health_episodes() {
+        assert!(should_show_in_tray(
+            "[health] episode=recovered detail=airplay_reconnect"
+        ));
+        assert!(should_show_in_tray("[health] episode=reconnecting detail=x"));
+        assert!(should_show_in_tray("[health] episode=disconnect detail=x"));
+        assert!(should_show_in_tray("[health] episode=stability_tier detail=x"));
+        assert!(should_show_in_tray("[health] episode=give_up detail=x"));
+        assert!(should_show_in_tray("[health] episode=rtsp_retry detail=x"));
+        assert!(should_show_in_tray("[health] episode=tv_pause detail=x"));
+        assert!(!should_show_in_tray(
+            "[health] episode=pcm_backpressure detail=x"
+        ));
+    }
+
+    #[test]
+    fn should_show_in_tray_other_signals() {
+        assert!(should_show_in_tray("[stats] foo"));
+        assert!(should_show_in_tray("NEED_PIN"));
+        assert!(should_show_in_tray("READY"));
+        assert!(should_show_in_tray("Connected — streaming"));
+        assert!(!should_show_in_tray("[health] episode=pcm_backpressure"));
+        assert!(!should_show_in_tray("random log line"));
+    }
+
+    #[test]
+    fn tray_message_for_health_golden() {
+        assert_eq!(
+            tray_message_for_health("[health] episode=rtsp_retry detail=x"),
+            Some("Rejoining AirPlay control link…".into())
+        );
+        assert_eq!(
+            tray_message_for_health("[health] episode=tv_pause detail=x"),
+            Some("Apple TV paused playback — resuming…".into())
+        );
+        assert_eq!(
+            tray_message_for_health(
+                "[health] episode=recovered detail=tv_pause_auto_resume"
+            ),
+            Some("Playback resumed on TV.".into())
+        );
+        assert_eq!(
+            tray_message_for_health("[health] episode=recovered detail=airplay_reconnect"),
+            Some("AirPlay connection restored.".into())
+        );
+        assert_eq!(tray_message_for_health("[health] episode=disconnect detail=x"), None);
+    }
+}
