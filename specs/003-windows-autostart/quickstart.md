@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Built tray app: `dotnet build src/WinAirPlay/WinAirPlay.csproj -c Release`
+- Built tray app: `cargo build --release -p win2ap` per [README](../../../README.md)
 - Run once manually before testing Run key (confirms correct `Environment.ProcessPath`)
 
 ## US1 — Enable auto-start

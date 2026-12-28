@@ -1,12 +1,11 @@
 # Quickstart: Validate streaming quality & delay settings
 
-Prerequisites: built `release` folder per [README](../../../README.md), Node modules installed, AirPlay receiver on LAN.
+Prerequisites: `cargo build --release -p win2ap` per [README](../../../README.md), AirPlay receiver on LAN. Commands below are from the **repo root**.
 
 ## 1. Defaults unchanged
 
 ```powershell
-cd release
-.\win2ap.exe stream --pick
+.\target\release\win2ap.exe stream --pick
 ```
 
 **Expect**: Stream starts; `stream.log` contains a line with `delay=80ms` and `quality=balanced` (or equivalent wording).
@@ -14,14 +13,14 @@ cd release
 ## 2. CLI override
 
 ```powershell
-.\win2ap.exe stream 192.168.1.10 --delay-ms 200 --quality stable
+.\target\release\win2ap.exe stream 192.168.1.10 --delay-ms 200 --quality stable
 ```
 
 **Expect**: Log shows 200 ms and stable preset; audio noticeably later than 80 ms (clap or UI sound test).
 
 ## 3. Persist via tray
 
-1. Run `.\win2ap.exe` (tray).
+1. Run `.\target\release\win2ap.exe` (tray).
 2. Right-click tray → **Streaming quality…**
 3. Set **Smooth**, delay **150 ms**, Save.
 4. Exit tray, reopen, open dialog again — values retained.
@@ -34,7 +33,7 @@ cd release
 After step 3, without flags:
 
 ```powershell
-.\win2ap.exe stream --pick
+.\target\release\win2ap.exe stream --pick
 ```
 
 **Expect**: Same profile as saved (150 ms, stable); log `source=settings`.
@@ -50,7 +49,7 @@ After step 3, without flags:
 
 ```powershell
 $env:WIN2AP_LATENCY_MS = "120"
-.\win2ap.exe stream --pick --delay-ms 60
+.\target\release\win2ap.exe stream --pick --delay-ms 60
 ```
 
 **Expect**: Effective delay **60** (CLI wins); log indicates `source=cli`.
@@ -58,7 +57,7 @@ $env:WIN2AP_LATENCY_MS = "120"
 ## 7. Invalid delay
 
 ```powershell
-.\win2ap.exe stream 192.168.1.10 --delay-ms 10
+.\target\release\win2ap.exe stream 192.168.1.10 --delay-ms 10
 ```
 
 **Expect**: Error before stream starts; no partial session.

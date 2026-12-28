@@ -1,6 +1,6 @@
 # Quickstart: Validate iPhone-parity stability
 
-**Prerequisites**: Built `release\` folder (`dotnet publish` + `npm install` per README), VB-Cable if using virtual output, paired Apple TV/HomePod.
+**Prerequisites**: Built `target\release\win2ap.exe` per [README](../../../README.md), VB-Cable if using virtual output, paired Apple TV/HomePod.
 
 ## 1. Confirm new defaults
 
@@ -39,8 +39,7 @@ Follow [stability-benchmark.md](./contracts/stability-benchmark.md) Procedure A 
 ## 4. CLI
 
 ```powershell
-cd release
-.\win2ap.exe stream --pick
+.\target\release\win2ap.exe stream --pick
 ```
 
 Same profile lines in `stream.log`; fidelity preset should show `prebuffer 1` for comparison.

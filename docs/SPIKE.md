@@ -38,7 +38,7 @@ Pairing path: HAP `show_pin` / `pair_hap` (same as main app). Rust stores only:
 ### Environment
 
 - Receiver: **Heimkino** (192.168.178.117:7000)
-- PC: win2ap Rust `release/win2ap.exe` / `cargo run -p win2ap`
+- PC: win2ap Rust `target/release/win2ap.exe` / `cargo run -p win2ap`
 - Legacy pairing had Node fields (`pairing_id`, `seed`, `private_key`); migration strips label prefix but **cannot** map keys → use tray or `ap2_spike --pin`.
 
 ### Blockers

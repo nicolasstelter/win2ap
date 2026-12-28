@@ -15,10 +15,9 @@ Stream **Windows system audio** to AirPlay 2 receivers (Apple TV, HomePod, etc.)
 git clone https://github.com/nicolasstelter/win2ap.git
 cd win2ap
 cargo build --release -p win2ap
-New-Item -ItemType Directory -Force -Path release\scripts | Out-Null
-Copy-Item target\release\win2ap.exe release\
-Copy-Item scripts\setup-firewall.ps1 release\scripts\
 ```
+
+The binary is at `target\release\win2ap.exe`. Firewall help in Settings finds `scripts\setup-firewall.ps1` next to the exe or, when running from `target\release`, in the repo `scripts\` folder.
 
 No Node.js or .NET required to **run** the release binary.
 
@@ -26,19 +25,18 @@ After upgrading from older C#/Node builds, **re-pair receivers once** (pairings 
 
 ## Usage
 
-Double-click `release\win2ap.exe` for the tray app.
+Double-click `target\release\win2ap.exe` for the tray app.
 
 **Settings…** covers streaming quality, VB-Cable vs direct loopback, mute, **Start with Windows**, firewall help, and the log file.
 
 CLI:
 
 ```powershell
-cd release
-.\win2ap.exe discover
-.\win2ap.exe stream --pick
-.\win2ap.exe stream 192.168.1.10 --delay-ms 120 --quality stable
-.\win2ap.exe firewall 192.168.1.10
-.\win2ap.exe help
+.\target\release\win2ap.exe discover
+.\target\release\win2ap.exe stream --pick
+.\target\release\win2ap.exe stream 192.168.1.10 --delay-ms 120 --quality stable
+.\target\release\win2ap.exe firewall 192.168.1.10
+.\target\release\win2ap.exe help
 ```
 
 Logs: `%LOCALAPPDATA%\win2ap\stream.log`  

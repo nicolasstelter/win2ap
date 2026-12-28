@@ -115,7 +115,7 @@ description: "Task list for streaming quality and delay settings"
 - [x] T027 [P] Update `README.md`: tray **Streaming quality…**, defaults (80 ms, balanced), precedence CLI → env → settings → defaults
 - [x] T028 [P] Ensure published layout copies updated `scripts/airplay-send.js` (check `scripts/run-stream.ps1` or publish instructions in `README.md`)
 - [x] T029 Execute manual validation scenarios in `specs/001-stream-quality-settings/quickstart.md` and note results in commit or PR description
-- [x] T030 Run `dotnet publish` for `src/WinAirPlay/WinAirPlay.csproj` and smoke-test `release\win2ap.exe stream --help` shows new flags
+- [x] T030 Run `cargo build --release -p win2ap` and smoke-test `target\release\win2ap.exe stream --help` shows new flags
 
 ---
 

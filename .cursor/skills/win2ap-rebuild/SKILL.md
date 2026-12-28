@@ -1,16 +1,15 @@
 ---
 name: win2ap-rebuild
 description: >-
-  Rebuild win2ap release binary (win2ap.exe) and copy setup-firewall.ps1 into
-  release/scripts. Use after Rust changes to win2ap-core or the win2ap crate.
+  Rebuild win2ap release binary (win2ap.exe) under target/release. Use after
+  Rust changes to win2ap-core or the win2ap crate.
 ---
 
 # win2ap rebuild (Rust)
 
 ## When to use
 
-- User says **rebuild**, **publish**, **update release**, or **refresh win2ap**
-- After editing `crates/win2ap-core/` or `crates/win2ap/`
+- User says **rebuild**, **refresh win2ap**, or after editing `crates/win2ap-core/` or `crates/win2ap/`
 
 ## Prerequisites
 
@@ -32,27 +31,19 @@ description: >-
    cargo build --release -p win2ap
    ```
 
-2. **Stage release folder**:
+2. **Verify**:
 
    ```powershell
-   New-Item -ItemType Directory -Force -Path release\scripts | Out-Null
-   Copy-Item target\release\win2ap.exe release\ -Force
-   Copy-Item scripts\setup-firewall.ps1 release\scripts\ -Force
-   ```
-
-3. **Verify**:
-
-   ```powershell
-   Test-Path release\win2ap.exe; Test-Path release\scripts\setup-firewall.ps1
-   .\release\win2ap.exe help
+   Test-Path target\release\win2ap.exe
+   .\target\release\win2ap.exe help
    ```
 
 ## One-liner
 
 ```powershell
-cargo build --release -p win2ap; New-Item -ItemType Directory -Force -Path release\scripts | Out-Null; Copy-Item target\release\win2ap.exe release\ -Force; Copy-Item scripts\setup-firewall.ps1 release\scripts\ -Force
+cargo build --release -p win2ap; .\target\release\win2ap.exe help
 ```
 
 ## Report to user
 
-Paths to `release\win2ap.exe` and remind them pairing lives in `%LOCALAPPDATA%\win2ap\pairings\`.
+Path to `target\release\win2ap.exe` and remind them pairing lives in `%LOCALAPPDATA%\win2ap\pairings\`.
