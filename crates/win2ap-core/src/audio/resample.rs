@@ -75,6 +75,80 @@ impl CapturePcmPipeline {
     }
 }
 
-fn f32_to_s16(v: f32) -> i16 {
+pub(crate) fn f32_to_s16(v: f32) -> i16 {
     (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STEREO_PAIRS_PER_FRAME: usize = PCM_FRAME_SAMPLES / 2;
+
+    #[test]
+    fn f32_to_s16_clamps_and_quantizes() {
+        assert_eq!(f32_to_s16(0.0), 0);
+        assert_eq!(f32_to_s16(1.0), i16::MAX);
+        assert_eq!(f32_to_s16(-1.0), i16::MIN + 1);
+        assert_eq!(f32_to_s16(2.0), i16::MAX);
+        assert_eq!(f32_to_s16(-2.0), i16::MIN + 1);
+    }
+
+    #[test]
+    fn pipeline_44100_emits_one_frame_after_352_stereo_pairs() {
+        let mut p = CapturePcmPipeline::new(SAMPLE_RATE).expect("pipeline");
+        for _ in 0..STEREO_PAIRS_PER_FRAME - 1 {
+            p.push_stereo(0.25, -0.25).expect("push");
+        }
+        assert!(p.drain_frames().is_empty());
+
+        p.push_stereo(0.5, 0.5).expect("push");
+        let frames = p.drain_frames();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].len(), PCM_FRAME_SAMPLES);
+    }
+
+    #[test]
+    fn pipeline_44100_leaves_partial_frame_in_pending() {
+        let mut p = CapturePcmPipeline::new(SAMPLE_RATE).expect("pipeline");
+        let half = STEREO_PAIRS_PER_FRAME / 2;
+        for i in 0..STEREO_PAIRS_PER_FRAME + half {
+            let v = (i as f32) * 0.001;
+            p.push_stereo(v, v).expect("push");
+        }
+        let frames = p.drain_frames();
+        assert_eq!(frames.len(), 1);
+        assert!(p.drain_frames().is_empty());
+    }
+
+    #[test]
+    fn pipeline_48000_resample_produces_frames_near_target_rate() {
+        let input_rate = 48_000u32;
+        let mut p = CapturePcmPipeline::new(input_rate).expect("pipeline");
+
+        let chunks = 10usize;
+        for _ in 0..chunks {
+            for _ in 0..RESAMPLE_CHUNK {
+                p.push_stereo(0.1, -0.1).expect("push");
+            }
+        }
+
+        let frames = p.drain_frames();
+        let out_stereo_pairs: usize = frames.iter().map(|f| f.len() / 2).sum();
+        let expected_pairs =
+            ((chunks * RESAMPLE_CHUNK) as f64 * SAMPLE_RATE as f64 / input_rate as f64).round() as usize;
+        let frames_from_pairs = expected_pairs / STEREO_PAIRS_PER_FRAME;
+        assert!(
+            frames.len() >= frames_from_pairs.saturating_sub(1),
+            "got {} frames, expected about {}",
+            frames.len(),
+            frames_from_pairs
+        );
+        assert!(
+            frames.len() <= frames_from_pairs + 2,
+            "got {} frames, expected about {}",
+            frames.len(),
+            frames_from_pairs
+        );
+    }
 }
