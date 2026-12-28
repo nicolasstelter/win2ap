@@ -4428,6 +4428,7 @@ dependencies = [
  "embed-resource",
  "image",
  "open",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tokio",
