@@ -163,7 +163,7 @@ pub(crate) struct StreamOpts {
     overrides: Option<StreamProfileOverrides>,
 }
 
-pub(crate) fn parse_stream_args(args: &[String]) -> Option<StreamOpts> {
+fn parse_stream_args(args: &[String]) -> Option<StreamOpts> {
     let mut opts = StreamOpts {
         host: None,
         port: 7000,

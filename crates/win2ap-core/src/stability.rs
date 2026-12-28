@@ -243,6 +243,15 @@ impl StabilityController {
         self.tier = tier;
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_clear_stress(&mut self) {
+        self.stress.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_force_calm_for(&mut self, elapsed: Duration) {
+        self.calm_since = Some(Instant::now() - elapsed);
+    }
 }
 
 #[cfg(test)]
@@ -371,10 +380,10 @@ mod tests {
             c.record_stress("capture_starvation");
         }
         assert_eq!(c.tier(), 1);
-        c.stress.clear();
+        c.test_clear_stress();
         let mut m = StreamMetrics::default();
         m.record_stash_frames(8);
-        c.calm_since = Some(Instant::now() - Duration::from_secs(200));
+        c.test_force_calm_for(Duration::from_secs(200));
         assert!(c.evaluate_tier_down(&m, 8).is_some());
     }
 }
