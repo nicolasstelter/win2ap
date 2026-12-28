@@ -92,7 +92,7 @@ fn ipv4(addrs: &std::collections::HashSet<IpAddr>) -> Option<String> {
     addrs.iter().find(|a| a.is_ipv4()).map(|a| a.to_string())
 }
 
-fn friendly_name(full: &str) -> String {
+pub(crate) fn friendly_name(full: &str) -> String {
     if let Some(at) = full.find('@') {
         let rest = &full[at + 1..];
         let end = rest.find("._raop").unwrap_or(rest.len());

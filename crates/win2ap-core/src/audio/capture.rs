@@ -125,7 +125,7 @@ fn capture_loop(tx: Sender<FramePcm>, device_id: Option<&str>, stop: Arc<AtomicB
     Ok(())
 }
 
-fn decode_stereo_frame(raw: &[u8], channels: usize, sample_type: &SampleType) -> Option<(f32, f32)> {
+pub(crate) fn decode_stereo_frame(raw: &[u8], channels: usize, sample_type: &SampleType) -> Option<(f32, f32)> {
     let mut samples = Vec::with_capacity(channels);
     match sample_type {
         SampleType::Float => {

@@ -14,7 +14,7 @@ impl VirtualOutput {
     }
 }
 
-fn is_virtual_cable(name: &str) -> bool {
+pub(crate) fn is_virtual_cable(name: &str) -> bool {
     let n = name.to_lowercase();
     n.contains("cable input") || n.contains("vb-audio virtual cable")
 }

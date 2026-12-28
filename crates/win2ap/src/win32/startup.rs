@@ -141,7 +141,7 @@ fn delete_run_value() -> bool {
     }
 }
 
-fn paths_match(registered: &str, current: &Path) -> bool {
+pub(crate) fn paths_match(registered: &str, current: &Path) -> bool {
     let reg = unquote(registered.trim());
     let reg = std::path::Path::new(&reg);
     reg.canonicalize()
@@ -151,7 +151,7 @@ fn paths_match(registered: &str, current: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn unquote(s: &str) -> String {
+pub(crate) fn unquote(s: &str) -> String {
     if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
         s[1..s.len() - 1].to_string()
     } else {
