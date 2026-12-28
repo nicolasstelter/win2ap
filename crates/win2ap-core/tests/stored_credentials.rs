@@ -1,8 +1,12 @@
 //! Table-driven integration coverage for pairing credential parsing.
 
-mod fixtures;
+#[path = "fixtures/credentials.rs"]
+mod credential_fixtures;
+#[path = "fixtures/io.rs"]
+mod io_fixtures;
 
-use fixtures::{isolated_temp_dir, run_credential_parse_table, write_temp_file, CredentialParseCase};
+use credential_fixtures::{run_credential_parse_table, CredentialParseCase};
+use io_fixtures::{isolated_temp_dir, write_temp_file};
 
 #[test]
 fn parse_stored_credentials_table() {

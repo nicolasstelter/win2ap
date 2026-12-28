@@ -1,34 +1,7 @@
-//! Shared helpers for table-driven integration tests under `tests/`.
-
-use std::sync::{Mutex, OnceLock};
-
-use tempfile::TempDir;
 use win2ap_core::profile::{
     EffectiveStreamProfile, OverrideSource, StreamProfileOverrides, StreamingProfileResolver,
 };
 use win2ap_core::AppSettings;
-
-static ENV_TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
-/// Hold while mutating process environment in tests (e.g. future `WIN2AP_DATA_DIR`).
-pub fn env_test_lock() -> std::sync::MutexGuard<'static, ()> {
-    ENV_TEST_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .expect("env test lock poisoned")
-}
-
-/// Fresh temporary directory for isolated file I/O scenarios.
-pub fn isolated_temp_dir() -> TempDir {
-    tempfile::tempdir().expect("create tempdir")
-}
-
-/// Writes `contents` into `dir` / `name` and returns the file path.
-pub fn write_temp_file(dir: &TempDir, name: &str, contents: &str) -> std::path::PathBuf {
-    let path = dir.path().join(name);
-    std::fs::write(&path, contents).expect("write temp file");
-    path
-}
 
 /// One row in a profile resolver table suite.
 #[derive(Debug, Clone)]
@@ -118,28 +91,6 @@ pub fn run_delay_validity_table(cases: &[DelayValidityCase]) {
             case.valid,
             "delay_ms={}",
             case.delay_ms
-        );
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct CredentialParseCase {
-    pub label: &'static str,
-    pub raw: String,
-    pub should_parse: bool,
-}
-
-pub fn run_credential_parse_table(cases: &[CredentialParseCase]) {
-    use win2ap_core::parse_stored_credentials;
-
-    for case in cases {
-        let result = parse_stored_credentials(&case.raw);
-        assert_eq!(
-            result.is_ok(),
-            case.should_parse,
-            "{}: expected parse ok={}",
-            case.label,
-            case.should_parse
         );
     }
 }

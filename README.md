@@ -2,7 +2,13 @@
 
 Stream **Windows system audio** to AirPlay 2 receivers (Apple TV, HomePod, etc.) — free, open source.
 
-## Requirements
+## Install (Windows users)
+
+Download **`win2ap-{version}-x64-setup.exe`** from [GitHub Releases](https://github.com/nicolasstelter/win2ap/releases) and follow **[docs/INSTALL.md](docs/INSTALL.md)**. No Rust or Git required.
+
+Maintainers publish installers by pushing a version tag (e.g. `v0.2.0`) matching `Cargo.toml`; see [installer/README.md](installer/README.md).
+
+## Requirements (build from source)
 
 - Windows 10 1809+ (64-bit)
 - [Rust toolchain](https://rustup.rs/) 1.89+ (to build)
@@ -44,6 +50,8 @@ CLI:
 Logs: `%LOCALAPPDATA%\win2ap\stream.log`  
 Settings: `%LOCALAPPDATA%\win2ap\settings.json`
 
+While streaming, the log records `[health] episode=…` lines (backpressure, underruns with silence padding, capture starvation, tier changes, reconnects). Each session ends with a `session summary:` line of counters. Field reference: [`specs/002-iphone-stream-stability/contracts/stream-health-log.md`](specs/002-iphone-stream-stability/contracts/stream-health-log.md).
+
 ### Streaming quality
 
 - **Playback delay** (30–500 ms, default 80)
@@ -58,6 +66,15 @@ Before treating a build as production-ready on your LAN, run [`specs/002-iphone-
 ### AirPlay spike
 
 See [`docs/SPIKE.md`](docs/SPIKE.md) and `cargo run -p ap2_spike -- <host>` for pairing-only checks.
+
+## Development
+
+```powershell
+cargo test -p win2ap-core
+cargo build --release -p win2ap
+```
+
+Integration-style tests live under `crates/win2ap-core/tests/` (profile resolver, credentials, settings I/O).
 
 ## License
 

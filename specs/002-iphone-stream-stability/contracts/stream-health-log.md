@@ -12,7 +12,7 @@ Health lines are written to **stream.log** (and forwarded to the tray when appli
 [health] episode=<kind> detail=<free-text>
 ```
 
-- `kind` is one of: `pcm_backpressure`, `pcm_underrun`, `pcm_drop`, `capture_starvation`, `stash_backlog`, `rtp_backpressure`, `recovered`, `disconnect`, `reconnecting`, `give_up`, `stability_tier`, `rtsp_retry`, `tv_pause`, `tv_play`, `stream_pulse` (diagnostic)
+- `kind` is one of: `pcm_backpressure`, `pcm_underrun`, `pcm_drop`, `capture_starvation`, `stash_backlog`, `rtp_backpressure`, `recovered`, `disconnect`, `reconnecting`, `give_up`, `stability_tier`, `rtsp_retry`, `tv_pause`, `tv_play`, `calibration`, `stream_pulse` (diagnostic)
 - `detail` MUST be plain ASCII; no JSON blobs required
 - Log lines MAY be prefixed with `[HH:mm:ss]` timestamps
 
@@ -21,17 +21,18 @@ Health lines are written to **stream.log** (and forwarded to the tray when appli
 | kind | When |
 |------|------|
 | `pcm_backpressure` | Internal PCM stash exceeds prebuffer + 4 frames while streaming |
-| `pcm_underrun` | RTP packet due but stash samples insufficient (likely audible glitch) |
+| `pcm_underrun` | Stash low or RTP packet due below one frame; full underruns **hold stash** and send silence; `detail` may include `low stash=` or `hold stash, send silence` |
+| `calibration` | WASAPI capture format at start or playout calibration (`capture_p50_ms`, `extra_prebuffer`, `jitter_margin`, device `rate=` / `period_`) |
 | `pcm_drop` | Stash trimmed to cap (oldest samples dropped) |
 | `capture_starvation` | Capture queue full or sender idle with stash below target |
 | `stash_backlog` | Stash well above playout target (latency building; may sound late/skippy) |
 | `rtp_backpressure` | AirPlay audio write blocks or queue is full |
-| `stream_pulse` | Periodic snapshot when underruns or low stash in last 30s (`detail=stash_frames=…`) |
+| `stream_pulse` | Every 30s while streaming (`stash_frames`, `target`, `tier`, `underruns`, `low_stash`, `capture_p95_ms`, `stash_min`) |
 | `recovered` | After backpressure, stash falls below threshold; or reconnect / TV auto-resume (see detail) |
 | `disconnect` | Device error / disconnected status from sender |
 | `reconnecting` | Session scheduling reconnect after control link loss |
 | `give_up` | Reconnect attempts exhausted; stream ends |
-| `stability_tier` | Adaptive tier changed (`detail=tier=0|1|2 …`) |
+| `stability_tier` | Adaptive tier changed up or down (`detail=tier=0|1|2 …`) |
 | `rtsp_retry` | RTSP client retrying after `end` (`detail=end attempt=N`) |
 | `tv_pause` | Receiver indicates media remote pause |
 | `tv_play` | Receiver indicates play |
@@ -49,5 +50,7 @@ Detail `tv_pause_auto_resume` on `recovered` means sender attempted resume after
 On session stop, append:
 
 ```text
-session summary: duration=<sec>s health_pcm=<n> health_rtp=<n> health_recovered=<n> health_disconnect=<n> health_tv_pause=<n> profile=<summaryLine>
+session summary: duration=<sec>s health_pcm=<n> health_pcm_underrun=<n> health_pcm_drop=<n> health_capture_starvation=<n> health_stash_backlog=<n> health_rtp=<n> health_recovered=<n> health_disconnect=<n> health_stability_tier=<n> health_tv_pause=<n> metrics_capture_p95=<ms|-> metrics_underrun_full=<n> metrics_underrun_low=<n> metrics_capture_idle=<n> metrics_stash_min=<n|-> profile=<summaryLine>
 ```
+
+`stream_pulse` and `calibration` lines are diagnostic only and are **not** included in `health_*` counters. Session end updates persisted `stabilityCalibration` in user settings (extra prebuffer margin learned per machine).

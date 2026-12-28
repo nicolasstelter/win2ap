@@ -3,7 +3,6 @@ use crate::settings::AppSettings;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverrideSource {
     Cli,
-    Environment,
     Settings,
     Default,
 }
@@ -12,7 +11,6 @@ impl OverrideSource {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Cli => "cli",
-            Self::Environment => "environment",
             Self::Settings => "settings",
             Self::Default => "default",
         }

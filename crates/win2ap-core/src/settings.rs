@@ -1,3 +1,4 @@
+use crate::calibration::StabilityCalibration;
 use crate::paths::AppPaths;
 use crate::profile::StreamingProfileResolver;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,10 @@ pub struct AppSettings {
     pub start_with_windows: bool,
     #[serde(default)]
     pub show_in_taskbar: bool,
+    #[serde(default)]
+    pub audio_routing_onboarding_dismissed: bool,
+    #[serde(default)]
+    pub stability_calibration: StabilityCalibration,
 }
 
 fn default_port() -> u16 {

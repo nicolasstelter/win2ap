@@ -12,9 +12,8 @@ Emitted during an active stream; appended to `stream.log` (and selective tray li
 | Field | Source | Notes |
 |-------|--------|-------|
 | `timestamp` | Log prefix | Local time `HH:mm:ss` on file lines |
-| `kind` | `episode` token | `pcm_backpressure`, `rtp_backpressure`, `recovered`, `disconnect` |
+| `kind` | `episode` token | See [stream-health-log.md](./contracts/stream-health-log.md) |
 | `detail` | `detail` token | Human-readable; no internal struct dumps |
-| `session_id` | C# optional | Short guid prefix on session start line |
 
 **Validation**: Lines MUST match [stream-health-log.md](./contracts/stream-health-log.md).
 
@@ -25,8 +24,8 @@ Logged once when streaming stops (normal or error).
 | Field | Example |
 |-------|---------|
 | `duration_sec` | Elapsed streaming phase |
-| `health_episodes` | Count by kind |
-| `profile` | From `EffectiveStreamProfile.SummaryLine` |
+| `health_*` counters | Per-kind counts on the `session summary:` line (see contract) |
+| `profile` | `EffectiveStreamProfile::summary_line()` appended to summary |
 
 ## Reference environment (documentation only)
 

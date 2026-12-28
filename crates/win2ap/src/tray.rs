@@ -24,6 +24,7 @@ use win2ap_core::session::{
     discover_receivers, test_connection_timeout, StreamPhase, StreamSession,
 };
 use win2ap_core::settings::AppSettings;
+use win2ap_core::VirtualOutput;
 
 use crate::ui;
 use crate::win32::startup;
@@ -175,8 +176,9 @@ impl ApplicationHandler<TrayWake> for TrayApp {
 }
 
 pub fn run_tray() -> anyhow::Result<()> {
-    let settings = AppSettings::load();
+    let mut settings = AppSettings::load();
     apply_startup_registration(&settings);
+    maybe_audio_routing_onboarding(&mut settings);
 
     let idle_icon = load_icon("tray.ico")?;
     let streaming_icon = load_icon("tray-streaming.ico")?;
@@ -623,4 +625,29 @@ fn wire_log_watch(session: Arc<StreamSession>) {
 
 fn balloon(title: &str, text: &str) {
     tracing::info!("{title}: {text}");
+}
+
+fn maybe_audio_routing_onboarding(settings: &mut AppSettings) {
+    if settings.audio_routing_onboarding_dismissed || !settings.use_virtual_output {
+        return;
+    }
+    let cable_ok = VirtualOutput::find_virtual_cable()
+        .ok()
+        .flatten()
+        .is_some();
+    if cable_ok {
+        return;
+    }
+    balloon(
+        "win2ap",
+        "Install VB-Audio Virtual Cable for system audio routing (Settings has the download link).",
+    );
+    crate::win32::dialog::info(
+        "Recommended: VB-Audio Virtual Cable",
+        "win2ap routes PC audio best through VB-Audio Virtual Cable (free, separate install from vb-audio.com/Cable).\r\n\r\n\
+         You can also switch to loopback mode in Settings if you prefer not to install it.\r\n\r\n\
+         OK dismisses this message.",
+    );
+    settings.audio_routing_onboarding_dismissed = true;
+    let _ = settings.save();
 }

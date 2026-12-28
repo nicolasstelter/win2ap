@@ -2,6 +2,9 @@ use crate::audio::PCM_FRAME_SAMPLES;
 use crate::health::{record_stress_logged, HealthEpisode};
 use crate::profile::EffectiveStreamProfile;
 use crate::stability::StabilityController;
+use crate::stream_metrics::StreamMetrics;
+use parking_lot::Mutex;
+use std::sync::Arc;
 use cidermill_airplay::audio::{
     Action, AudioSendConfig, AudioSendState, RealtimeAction, RealtimeSender, Step, StreamFormat,
     StreamType, TimingMode,
@@ -14,7 +17,6 @@ use cidermill_airplay::{Auth, ControlChannel, NtpTimestamp, OsRng};
 use crossbeam_channel::Receiver;
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub struct SenderConfig<'a> {
@@ -26,6 +28,8 @@ pub struct SenderConfig<'a> {
     pub pin: Option<String>,
     /// After a disconnect, skip 1-frame warmup and flush queued capture before streaming.
     pub after_reconnect: bool,
+    pub machine_extra_prebuffer: i32,
+    pub metrics: Arc<Mutex<StreamMetrics>>,
 }
 
 fn drain_pcm_queue(pcm_rx: &Receiver<[i16; PCM_FRAME_SAMPLES]>) -> usize {
@@ -110,7 +114,11 @@ impl AirPlaySender {
             &mut OsRng,
         );
         let mut state = AudioSendState::new(send_cfg);
-        let mut stability = StabilityController::new(cfg.profile);
+        let mut stability =
+            StabilityController::new(cfg.profile, cfg.machine_extra_prebuffer);
+        let metrics = Arc::clone(&cfg.metrics);
+        let mut jitter_margin_applied = false;
+        let mut calibration_logged = false;
         let steady_prebuffer_frames = cfg.profile.prebuffer_frames.max(1) as usize;
         let warmup_prebuffer_frames = cfg.profile.warmup_prebuffer_frames().max(1) as usize;
         let uses_warmup = cfg.profile.uses_stream_warmup() && !cfg.after_reconnect;
@@ -137,6 +145,7 @@ impl AirPlaySender {
         let mut pulse_low_stash: u32 = 0;
         let mut prebuffer_logged = false;
         let mut warmup_full_since: Option<Instant> = None;
+        let mut playout_underrun = false;
         const WARMUP_HOLD: Duration = Duration::from_secs(1);
 
         while !stop.load(Ordering::SeqCst) {
@@ -202,6 +211,16 @@ impl AirPlaySender {
                 _ => {
                     drain_health_lines(capture_health_rx, &mut on_log);
 
+                    let metrics_snap = metrics.lock();
+                    if !jitter_margin_applied {
+                        let margin = metrics_snap.jitter_margin_frames_from_capture();
+                        if margin > 0
+                            || metrics_snap.capture_interval_p95_ms().is_some()
+                        {
+                            stability.set_jitter_margin_frames(margin);
+                            jitter_margin_applied = true;
+                        }
+                    }
                     let active_prebuffer = match send_phase {
                         SendPhase::Warmup => warmup_prebuffer_frames,
                         SendPhase::Steady => {
@@ -211,14 +230,29 @@ impl AirPlaySender {
                         }
                     };
                     let target_stash_frames = active_prebuffer.max(2);
-                    let max_stash_frames = (active_prebuffer + 4).clamp(6, 16);
+                    let margin_frames = stability.stash_margin_frames(&metrics_snap);
+                    drop(metrics_snap);
+                    let max_stash_frames =
+                        (target_stash_frames + margin_frames).clamp(6, 20);
                     let max_stash_samples = max_stash_frames * PCM_FRAME_SAMPLES;
 
-                    // One frame per tick so RTSP /feedback and control stay on schedule.
-                    const MAX_FRAMES_PULL: usize = 16;
+                    if let Ok(depth) = u32::try_from(pcm_rx.len()) {
+                        metrics.lock().note_pcm_queue_depth(depth);
+                    }
+
+                    let stash_frames_before = stash.len() / PCM_FRAME_SAMPLES;
+                    let hungry = stash.len() < target_stash_frames * PCM_FRAME_SAMPLES;
+                    let pull_limit = if hungry { 48 } else { 16 };
                     let mut pulled = 0usize;
-                    while stash.len() < max_stash_samples && pulled < MAX_FRAMES_PULL {
-                        match pcm_rx.try_recv() {
+                    while stash.len() < max_stash_samples && pulled < pull_limit {
+                        let recv = if hungry && pulled == 0 && stash_frames_before < 3 {
+                            pcm_rx
+                                .recv_timeout(Duration::from_millis(2))
+                                .map_err(|_| ())
+                        } else {
+                            pcm_rx.try_recv().map_err(|_| ())
+                        };
+                        match recv {
                             Ok(frame) => {
                                 stash.extend_from_slice(&frame);
                                 pulled += 1;
@@ -247,6 +281,17 @@ impl AirPlaySender {
                         }
                     }
                     let stash_frames = stash.len() / PCM_FRAME_SAMPLES;
+                    metrics.lock().record_stash_frames(stash_frames as u32);
+                    if !calibration_logged && audio_started {
+                        calibration_logged = true;
+                        let m = metrics.lock();
+                        on_log(&HealthEpisode::Calibration.format_line(
+                            &m.calibration_detail(
+                                stability.machine_extra_prebuffer(),
+                                stability.jitter_margin_frames(),
+                            ),
+                        ));
+                    }
                     let target_samples = target_stash_frames * PCM_FRAME_SAMPLES;
                     if audio_started
                         && stash_frames <= 3
@@ -255,9 +300,18 @@ impl AirPlaySender {
                         on_log(&HealthEpisode::PcmUnderrun.format_line(&format!(
                             "low stash={stash_frames} frames (risk of stutter)"
                         )));
-                        record_stress_logged(&mut stability, "pcm_underrun", &mut on_log);
+                        metrics.lock().record_underrun_low();
                         last_low_stash_log = Instant::now();
                         pulse_low_stash += 1;
+                    }
+                    if playout_underrun && stash_frames >= target_stash_frames {
+                        if let Some((sender, _)) = streaming.as_mut() {
+                            sender.resync();
+                        }
+                        playout_underrun = false;
+                        on_log(
+                            &HealthEpisode::Recovered.format_line("stash_refilled_after_underrun"),
+                        );
                     }
                     if stash.len() > max_stash_samples {
                         let drop = stash.len().saturating_sub(target_samples);
@@ -313,6 +367,8 @@ impl AirPlaySender {
                         on_log(&HealthEpisode::CaptureStarvation.format_line(&format!(
                             "capture idle stash={stash_frames} target={target_stash_frames}"
                         )));
+                        metrics.lock().record_capture_idle();
+                        record_stress_logged(&mut stability, "capture_starvation", &mut on_log);
                         last_starvation_log = Instant::now();
                     }
 
@@ -335,9 +391,13 @@ impl AirPlaySender {
                         )));
                         last_backlog_log = Instant::now();
                     }
-                    let max_packets_per_tick = match send_phase {
-                        SendPhase::Warmup => 2,
-                        SendPhase::Steady => 4,
+                    let max_packets_per_tick = if stash_frames < 4 {
+                        1
+                    } else {
+                        match send_phase {
+                            SendPhase::Warmup => 2,
+                            SendPhase::Steady => 4,
+                        }
                     };
                     let mut sent_audio = 0u32;
                     loop {
@@ -352,21 +412,21 @@ impl AirPlaySender {
                                 }
                                 if stash.len() < need {
                                     let samples = stash.len();
-                                    let mut chunk: Vec<i32> =
-                                        stash.drain(..samples).map(i32::from).collect();
-                                    chunk.resize(need, 0);
+                                    playout_underrun = true;
+                                    let chunk: Vec<i32> = vec![0i32; need];
                                     if audio_started
                                         && last_underrun_log.elapsed()
                                             > Duration::from_secs(2)
                                     {
                                         on_log(&HealthEpisode::PcmUnderrun.format_line(&format!(
-                                            "need {need} samples have {samples} — padded silence"
+                                            "need {need} samples have {samples} — hold stash, send silence"
                                         )));
                                         record_stress_logged(
                                             &mut stability,
                                             "pcm_underrun",
                                             &mut on_log,
                                         );
+                                        metrics.lock().record_underrun_full();
                                         last_underrun_log = Instant::now();
                                         pulse_underruns += 1;
                                     }
@@ -426,7 +486,9 @@ impl AirPlaySender {
                         }
                     }
                     if send_phase == SendPhase::Steady {
-                        if let Some(line) = stability.evaluate_tier_down() {
+                        if let Some(line) =
+                            stability.evaluate_tier_down(&metrics.lock(), stash_frames as u32)
+                        {
                             on_log(&line);
                         }
                     }
@@ -434,8 +496,9 @@ impl AirPlaySender {
                         && last_pulse_log.elapsed() >= Duration::from_secs(30)
                     {
                         last_pulse_log = Instant::now();
+                        let pulse_extra = metrics.lock().pulse_extra();
                         on_log(&format!(
-                            "[health] episode=stream_pulse detail=stash_frames={stash_frames} target={target_stash_frames} tier={} underruns={pulse_underruns} low_stash={pulse_low_stash}",
+                            "[health] episode=stream_pulse detail=stash_frames={stash_frames} target={target_stash_frames} tier={} underruns={pulse_underruns} low_stash={pulse_low_stash} {pulse_extra}",
                             stability.tier()
                         ));
                         pulse_underruns = 0;
@@ -550,7 +613,6 @@ pub fn save_credentials(host: &str, port: u16, cred: &HapCredentials) -> anyhow:
 #[cfg(test)]
 mod tests {
     use super::parse_stored_credentials;
-    use cidermill_airplay::pairing::HapCredentials;
 
     fn sample_storage_four_part() -> String {
         let hex64 = "ab".repeat(32);

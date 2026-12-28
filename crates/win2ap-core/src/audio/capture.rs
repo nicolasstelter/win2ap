@@ -1,5 +1,7 @@
 use crate::health::HealthEpisode;
+use crate::stream_metrics::StreamMetrics;
 use crossbeam_channel::{Receiver, Sender};
+use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -29,6 +31,7 @@ impl LoopbackCapture {
     pub fn start(
         render_device_id: Option<&str>,
         health_tx: Option<Sender<String>>,
+        metrics: Option<Arc<Mutex<StreamMetrics>>>,
     ) -> anyhow::Result<Self> {
         let (tx, rx) = crossbeam_channel::bounded(256);
         let stop = Arc::new(AtomicBool::new(false));
@@ -36,7 +39,7 @@ impl LoopbackCapture {
         let id = render_device_id.map(|s| s.to_string());
 
         let handle = thread::spawn(move || {
-            if let Err(e) = capture_loop(tx, id.as_deref(), stop_flag, health_tx) {
+            if let Err(e) = capture_loop(tx, id.as_deref(), stop_flag, health_tx, metrics) {
                 tracing::error!("capture loop ended: {e:#}");
             }
         });
@@ -73,6 +76,7 @@ fn capture_loop(
     device_id: Option<&str>,
     stop: Arc<AtomicBool>,
     health_tx: Option<Sender<String>>,
+    metrics: Option<Arc<Mutex<StreamMetrics>>>,
 ) -> anyhow::Result<()> {
     let _ = initialize_mta();
     let device = match device_id {
@@ -88,7 +92,17 @@ fn capture_loop(
     let channels = mix_format.get_nchannels().max(1) as usize;
     let blockalign = mix_format.get_blockalign().max(1) as usize;
     let sample_type = mix_format.get_subformat().unwrap_or(SampleType::Float);
-    let (_, min_time) = audio_client.get_periods()?;
+    let (def_period, min_time) = audio_client.get_periods()?;
+    let sample_type_name = match sample_type {
+        SampleType::Float => "float",
+        SampleType::Int => "int",
+    };
+    let calibration_detail = format!(
+        "rate={input_rate} channels={channels} sample_type={sample_type_name} period_default_us={def_period} period_min_us={min_time}"
+    );
+    if let Some(ref health) = health_tx {
+        let _ = health.try_send(HealthEpisode::Calibration.format_line(&calibration_detail));
+    }
 
     audio_client.initialize_client(
         &mix_format,
@@ -125,6 +139,9 @@ fn capture_loop(
                 match tx.try_send(frame) {
                     Ok(()) => {
                         last_frame_sent = Instant::now();
+                        if let Some(ref m) = metrics {
+                            m.lock().record_capture_frame_emitted();
+                        }
                     }
                     Err(crossbeam_channel::TrySendError::Full(_)) => {
                         dropped_frames += 1;
@@ -147,10 +164,13 @@ fn capture_loop(
                 }
             }
         }
-        if last_frame_sent.elapsed() > frame_period.saturating_mul(2) {
+        if last_frame_sent.elapsed() > frame_period {
             let silence = [0i16; PCM_FRAME_SAMPLES];
             if tx.try_send(silence).is_ok() {
                 last_frame_sent = Instant::now();
+                if let Some(ref m) = metrics {
+                    m.lock().record_capture_frame_emitted();
+                }
             }
         }
         if h_event.wait_for_event(50).is_err() && queue.is_empty() {

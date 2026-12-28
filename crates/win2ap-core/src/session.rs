@@ -9,6 +9,7 @@ use crate::profile::{EffectiveStreamProfile, StreamProfileOverrides, StreamingPr
 use crate::sender::{load_credentials, AirPlaySender, SenderConfig};
 use crate::stability::StabilityController;
 use crate::settings::AppSettings;
+use crate::stream_metrics::StreamMetrics;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use parking_lot::Mutex;
 use std::fs::OpenOptions;
@@ -48,6 +49,8 @@ struct SessionInner {
     reconnect_recover_pending: AtomicBool,
     /// Active AirPlay worker generations; worker clears on exit if still current.
     worker_generation: AtomicU32,
+    stream_metrics: Arc<Mutex<StreamMetrics>>,
+    last_stability_tier: Mutex<u8>,
 }
 
 impl StreamSession {
@@ -68,6 +71,8 @@ impl StreamSession {
                 log_subs: Mutex::new(Vec::new()),
                 reconnect_recover_pending: AtomicBool::new(false),
                 worker_generation: AtomicU32::new(0),
+                stream_metrics: Arc::new(Mutex::new(StreamMetrics::default())),
+                last_stability_tier: Mutex::new(0),
             }),
         }
     }
@@ -90,6 +95,13 @@ impl StreamSession {
         log_to_file(line);
         if line.starts_with("[health]") {
             self.inner.health.lock().record_line(line);
+            if line.contains("episode=stability_tier") {
+                if let Some(rest) = line.split("tier=").nth(1) {
+                    if let Some(d) = rest.chars().next().and_then(|c| c.to_digit(10)) {
+                        *self.inner.last_stability_tier.lock() = d as u8;
+                    }
+                }
+            }
         }
         for s in self.inner.log_subs.lock().iter() {
             let _ = s.try_send(line.to_string());
@@ -138,10 +150,19 @@ impl StreamSession {
         *self.inner.session_id.lock() = Some(sid.clone());
         *self.inner.started_at.lock() = Some(Instant::now());
         *self.inner.health.lock() = HealthCounters::default();
+        *self.inner.last_stability_tier.lock() = 0;
+        *self.inner.stream_metrics.lock() = StreamMetrics::default();
         *self.inner.phase.lock() = StreamPhase::Pairing;
+
+        let mut calibration = settings.stability_calibration.clone();
+        calibration.clamp_extra_for_profile(&profile);
+        let machine_extra = calibration.recommended_extra_prebuffer_frames;
 
         self.emit_log(&format!("--- session start id={sid} ---"));
         self.emit_log(&profile.summary_line());
+        self.emit_log(&format!(
+            "Stability calibration: extra_prebuffer_frames={machine_extra} (persisted)"
+        ));
 
         warn_if_missing_txt(&host, port, discovery_hint, |m| self.emit_log(m));
 
@@ -159,8 +180,12 @@ impl StreamSession {
         }
 
         let (capture_health_tx, capture_health_rx) = bounded::<String>(64);
-        let mut capture =
-            LoopbackCapture::start(capture_id.as_deref(), Some(capture_health_tx))?;
+        let metrics_arc = Arc::clone(&self.inner.stream_metrics);
+        let mut capture = LoopbackCapture::start(
+            capture_id.as_deref(),
+            Some(capture_health_tx),
+            Some(metrics_arc),
+        )?;
         let pcm_rx = capture.take_receiver();
         *self.inner.capture.lock() = Some(capture);
 
@@ -186,12 +211,17 @@ impl StreamSession {
         let log_err = self.clone();
         let host_c = host.clone();
         let profile_c = profile.clone();
+        let machine_extra_c = machine_extra;
+        let metrics_worker = Arc::clone(&self.inner.stream_metrics);
         let stop_flag = Arc::clone(&inner.stop);
         inner.stop.store(false, Ordering::SeqCst);
 
         let worker_gen = inner.worker_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let handle = std::thread::spawn(move || {
-            let stability = Arc::new(Mutex::new(StabilityController::new(&profile_c)));
+            let stability = Arc::new(parking_lot::Mutex::new(StabilityController::new(
+                &profile_c,
+                machine_extra_c,
+            )));
             let mut creds = creds;
             loop {
                 if stop_flag.load(Ordering::SeqCst) {
@@ -212,6 +242,8 @@ impl StreamSession {
                         profile: &profile_c,
                         pin: None,
                         after_reconnect,
+                        machine_extra_prebuffer: machine_extra_c,
+                        metrics: Arc::clone(&metrics_worker),
                     },
                     &pcm_rx,
                     &capture_health_rx,
@@ -290,12 +322,13 @@ impl StreamSession {
             return Ok(());
         }
         *self.inner.phase.lock() = StreamPhase::Stopping;
-        self.write_session_summary();
         self.inner.worker_generation.fetch_add(1, Ordering::SeqCst);
         self.inner.stop.store(true, Ordering::SeqCst);
         if let Some(h) = self.inner.worker.lock().take() {
             let _ = h.join();
         }
+        let settings = AppSettings::load();
+        self.write_session_summary(&settings);
         *self.inner.capture.lock() = None;
         if let Some(m) = self.inner.mute.lock().take() {
             let _ = m.restore();
@@ -313,7 +346,7 @@ impl StreamSession {
         Ok(())
     }
 
-    fn write_session_summary(&self) {
+    fn write_session_summary(&self, settings: &AppSettings) {
         let duration = self
             .inner
             .started_at
@@ -322,6 +355,8 @@ impl StreamSession {
             .map(|s| s.elapsed().as_secs())
             .unwrap_or(0);
         let health = self.inner.health.lock();
+        let metrics = self.inner.stream_metrics.lock();
+        let metrics_suffix = metrics.summary_metrics_suffix();
         let profile = self
             .inner
             .active_profile
@@ -329,9 +364,20 @@ impl StreamSession {
             .as_ref()
             .map(|p| p.summary_line())
             .unwrap_or_else(|| "stream profile: (unknown)".into());
-        let suffix = health.summary_suffix(&profile);
+        let suffix = health.summary_suffix(&profile, &metrics_suffix);
         let line = suffix.replace("{duration}", &duration.to_string());
         log_to_file(&line);
+
+        let profile_snap = self.inner.active_profile.lock().clone();
+        let tier = *self.inner.last_stability_tier.lock();
+        if let Some(ref profile_snap) = profile_snap {
+            let target = profile_snap.prebuffer_frames as u32;
+            let mut updated = settings.clone();
+            updated
+                .stability_calibration
+                .apply_session_result(profile_snap, &metrics, tier, target);
+            let _ = updated.save();
+        }
     }
 }
 

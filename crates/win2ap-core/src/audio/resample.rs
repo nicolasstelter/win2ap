@@ -134,7 +134,7 @@ mod tests {
         }
 
         let frames = p.drain_frames();
-        let out_stereo_pairs: usize = frames.iter().map(|f| f.len() / 2).sum();
+        let _out_stereo_pairs: usize = frames.iter().map(|f| f.len() / 2).sum();
         let expected_pairs =
             ((chunks * RESAMPLE_CHUNK) as f64 * SAMPLE_RATE as f64 / input_rate as f64).round() as usize;
         let frames_from_pairs = expected_pairs / STEREO_PAIRS_PER_FRAME;

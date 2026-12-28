@@ -21,7 +21,7 @@ Prerequisites: `cargo build --release -p win2ap` per [README](../../../README.md
 ## 3. Persist via tray
 
 1. Run `.\target\release\win2ap.exe` (tray).
-2. Right-click tray → **Streaming quality…**
+2. Right-click tray → **Settings…**
 3. Set **Smooth**, delay **150 ms**, Save.
 4. Exit tray, reopen, open dialog again — values retained.
 5. Stream to receiver.
@@ -41,7 +41,7 @@ After step 3, without flags:
 ## 5. Change while streaming
 
 1. Start stream from tray.
-2. Open **Streaming quality…**, change delay, Save.
+2. Open **Settings…**, change delay, Save.
 
 **Expect**: Notice that restart is required; stream does not crash; after Stop → Stream again, new delay applies.
 

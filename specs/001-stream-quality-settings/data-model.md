@@ -40,7 +40,7 @@ Built by `StreamingProfileResolver` when `AirPlayStreamSession.StartAsync` runs.
 | `LatencyFrames` | int | `round(PlaybackDelayMs × 44100 / 1000)` |
 | `PrebufferFrames` | int | From preset table |
 | `RtpBufferPackets` | int | From preset table + delay |
-| `OverrideSource` | string | `cli` \| `environment` \| `settings` \| `default` (for logging) |
+| `OverrideSource` | string | `cli` \| `settings` \| `default` (for logging) |
 
 ### NodeChildEnvironment (derived)
 

@@ -1,8 +1,9 @@
 //! Table-driven integration coverage for streaming profile resolution.
 
-mod fixtures;
+#[path = "fixtures/profile.rs"]
+mod profile_fixtures;
 
-use fixtures::{
+use profile_fixtures::{
     run_delay_validity_table, run_profile_resolve_table, DelayValidityCase, ProfileResolveCase,
 };
 use win2ap_core::profile::{OverrideSource, StreamingProfileResolver};
@@ -21,7 +22,7 @@ fn profile_resolver_precedence_and_presets_table() {
             expected_delay_source: OverrideSource::Settings,
             expected_quality: "balanced",
             expected_quality_source: OverrideSource::Settings,
-            expected_prebuffer_frames: 6,
+            expected_prebuffer_frames: 7,
             expected_stability_adapt: true,
         },
         ProfileResolveCase {
@@ -34,7 +35,7 @@ fn profile_resolver_precedence_and_presets_table() {
             expected_delay_source: OverrideSource::Cli,
             expected_quality: "balanced",
             expected_quality_source: OverrideSource::Settings,
-            expected_prebuffer_frames: 6,
+            expected_prebuffer_frames: 7,
             expected_stability_adapt: true,
         },
         ProfileResolveCase {
@@ -47,7 +48,7 @@ fn profile_resolver_precedence_and_presets_table() {
             expected_delay_source: OverrideSource::Settings,
             expected_quality: "balanced",
             expected_quality_source: OverrideSource::Settings,
-            expected_prebuffer_frames: 6,
+            expected_prebuffer_frames: 7,
             expected_stability_adapt: true,
         },
         ProfileResolveCase {
@@ -86,7 +87,7 @@ fn profile_resolver_precedence_and_presets_table() {
             expected_delay_source: OverrideSource::Default,
             expected_quality: "balanced",
             expected_quality_source: OverrideSource::Settings,
-            expected_prebuffer_frames: 6,
+            expected_prebuffer_frames: 7,
             expected_stability_adapt: true,
         },
         ProfileResolveCase {
@@ -145,7 +146,8 @@ fn stable_preset_rtp_uses_quadruple_packet_floor() {
     settings.streaming_quality_preset = "balanced".into();
     let balanced = StreamingProfileResolver::resolve(&settings, None);
     assert_eq!(balanced.rtp_buffer_packets, 120);
-    assert_eq!(stable.prebuffer_frames, balanced.prebuffer_frames);
+    assert_eq!(stable.prebuffer_frames, 6);
+    assert_eq!(balanced.prebuffer_frames, 7);
 }
 
 #[test]

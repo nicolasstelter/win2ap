@@ -6,8 +6,10 @@ pub mod paths;
 pub mod profile;
 pub mod sender;
 pub mod session;
+pub mod calibration;
 pub mod settings;
 pub mod stability;
+pub mod stream_metrics;
 
 pub use profile::{EffectiveStreamProfile, OverrideSource, StreamProfileOverrides};
 pub use sender::{load_credentials, parse_stored_credentials, save_credentials};

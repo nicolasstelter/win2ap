@@ -18,5 +18,8 @@ publish-*/
 
 /target
 
+# Inno installer staging and output (see installer/stage-dist.ps1)
+/dist/
+
 # Legacy packaged copy (use target\release\win2ap.exe only)
 /release/

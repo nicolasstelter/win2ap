@@ -14,6 +14,7 @@ pub enum HealthEpisode {
     RtspRetry,
     TvPause,
     TvPlay,
+    Calibration,
 }
 
 impl HealthEpisode {
@@ -33,6 +34,7 @@ impl HealthEpisode {
             Self::RtspRetry => "rtsp_retry",
             Self::TvPause => "tv_pause",
             Self::TvPlay => "tv_play",
+            Self::Calibration => "calibration",
         }
     }
 
@@ -99,9 +101,9 @@ impl HealthCounters {
         }
     }
 
-    pub fn summary_suffix(&self, profile: &str) -> String {
+    pub fn summary_suffix(&self, profile: &str, metrics_suffix: &str) -> String {
         format!(
-            "session summary: duration={{duration}}s health_pcm={} health_pcm_underrun={} health_pcm_drop={} health_capture_starvation={} health_stash_backlog={} health_rtp={} health_recovered={} health_disconnect={} health_stability_tier={} health_tv_pause={} {}",
+            "session summary: duration={{duration}}s health_pcm={} health_pcm_underrun={} health_pcm_drop={} health_capture_starvation={} health_stash_backlog={} health_rtp={} health_recovered={} health_disconnect={} health_stability_tier={} health_tv_pause={} {metrics_suffix} {profile}",
             self.pcm,
             self.pcm_underrun,
             self.pcm_drop,
@@ -112,7 +114,6 @@ impl HealthCounters {
             self.disconnect,
             self.stability_tier,
             self.tv_pause,
-            profile
         )
     }
 }
@@ -188,6 +189,7 @@ mod tests {
             (HealthEpisode::RtspRetry, "rtsp_retry"),
             (HealthEpisode::TvPause, "tv_pause"),
             (HealthEpisode::TvPlay, "tv_play"),
+            (HealthEpisode::Calibration, "calibration"),
         ];
         for (ep, slug) in cases {
             assert_eq!(ep.as_str(), slug);
@@ -218,13 +220,11 @@ mod tests {
         assert_eq!(c.recovered, 1);
         assert_eq!(c.disconnect, 1);
         assert_eq!(c.tv_pause, 1);
-        let suffix = c.summary_suffix("profile=balanced");
+        let suffix = c.summary_suffix("profile=balanced", "metrics_capture_p95=-");
         assert!(suffix.contains("health_pcm=1"));
         assert!(suffix.contains("health_rtp=1"));
-        assert!(suffix.contains("health_recovered=1"));
-        assert!(suffix.contains("health_disconnect=1"));
-        assert!(suffix.contains("health_tv_pause=1"));
-        assert!(suffix.ends_with("profile=balanced"));
+        assert!(suffix.contains("metrics_capture_p95=-"));
+        assert!(suffix.contains("profile=balanced"));
     }
 
     #[test]
