@@ -2,7 +2,7 @@
 # Design: colored rounded tile; sound-wave bars + transmitter arcs from the last peak.
 # Idle: deep blue -> cyan. Streaming: teal -> emerald. Same glyph at every size.
 param(
-    [string]$OutDir = "src/WinAirPlay/Assets"
+    [string]$OutDir = "crates/win2ap/assets"
 )
 
 Add-Type -AssemblyName System.Drawing

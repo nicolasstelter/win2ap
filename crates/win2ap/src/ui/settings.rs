@@ -40,6 +40,7 @@ pub fn run_main(args: &[String]) -> i32 {
         "win2ap — Settings",
         options,
         Box::new(move |_ctx| {
+            let tray = crate::win32::tray_icon_settings::read_visibility();
             Ok(Box::new(SettingsApp {
                 draft,
                 streaming_active,
@@ -47,6 +48,9 @@ pub fn run_main(args: &[String]) -> i32 {
                 tx: Some(tx),
                 devices: None,
                 cable_ok: None,
+                tray_icon_registered: tray.registered,
+                tray_icon_promoted: tray.promoted,
+                tray_icon_message: None,
             }))
         }),
     ) {
@@ -84,6 +88,9 @@ struct SettingsApp {
     devices: Option<Vec<win2ap_core::RenderDevice>>,
     cable_ok: Option<bool>,
     tx: Option<mpsc::Sender<Option<AppSettings>>>,
+    tray_icon_registered: bool,
+    tray_icon_promoted: bool,
+    tray_icon_message: Option<String>,
 }
 
 impl SettingsApp {
@@ -93,6 +100,26 @@ impl SettingsApp {
         }
         self.devices = Some(list_render_devices().unwrap_or_default());
         self.cable_ok = Some(VirtualOutput::find_virtual_cable().ok().flatten().is_some());
+    }
+
+    fn refresh_tray_icon_visibility(&mut self) {
+        let tray = crate::win32::tray_icon_settings::read_visibility();
+        self.tray_icon_registered = tray.registered;
+        self.tray_icon_promoted = tray.promoted;
+    }
+
+    fn apply_tray_icon_promoted(&mut self, promoted: bool) -> bool {
+        match crate::win32::tray_icon_settings::set_promoted(promoted) {
+            Ok(()) => {
+                self.tray_icon_promoted = promoted;
+                self.tray_icon_message = None;
+                true
+            }
+            Err(e) => {
+                self.tray_icon_message = Some(e);
+                false
+            }
+        }
     }
 }
 
@@ -193,15 +220,35 @@ impl eframe::App for SettingsApp {
                 &mut self.draft.start_with_windows,
                 "Start win2ap with Windows",
             );
-            ui.checkbox(
-                &mut self.draft.show_in_taskbar,
-                "Keep notification icon visible on the taskbar (not only in ^ overflow)",
-            );
-            if self.draft.show_in_taskbar {
+            ui.label("Notification area (^):");
+            if !self.tray_icon_registered {
                 ui.label(
-                    "Also turn win2ap on under Settings → Personalization → Taskbar → \
-                     Other system tray icons. Use one copy of win2ap.exe (e.g. release\\).",
+                    "Start win2ap from the tray once using this same win2ap.exe, then reopen \
+                     Settings to enable the icon here.",
                 );
+                if ui.small_button("Refresh tray icon status").clicked() {
+                    self.refresh_tray_icon_visibility();
+                }
+            } else if ui
+                .checkbox(
+                    &mut self.tray_icon_promoted,
+                    "Show win2ap icon in the notification area (^)",
+                )
+                .changed()
+            {
+                let want = self.tray_icon_promoted;
+                if !self.apply_tray_icon_promoted(want) {
+                    self.tray_icon_promoted = !want;
+                }
+            }
+            if let Some(msg) = &self.tray_icon_message {
+                ui.colored_label(egui::Color32::LIGHT_RED, msg);
+            }
+            if ui
+                .link("Open Windows taskbar / tray icon settings")
+                .clicked()
+            {
+                let _ = open::that("ms-settings:taskbar");
             }
 
             ui.separator();

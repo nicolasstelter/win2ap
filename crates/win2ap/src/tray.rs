@@ -6,15 +6,17 @@ use anyhow::Context;
 use tokio::runtime::Runtime;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{
-    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent, TrayIconId,
 };
+use std::time::{Duration, Instant};
+
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::dpi::LogicalSize;
+use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
-use winit::platform::windows::EventLoopBuilderExtWindows;
 #[cfg(windows)]
-use winit::platform::windows::{WindowAttributesExtWindows, WindowExtWindows};
+use winit::platform::windows::{EventLoopBuilderExtWindows, WindowAttributesExtWindows, WindowExtWindows};
 use winit::window::Window;
 use win2ap_core::RaopReceiver;
 use win2ap_core::session::{discover_receivers, StreamPhase, StreamSession};
@@ -31,7 +33,7 @@ const ID_STREAM_PREFIX: &str = "win2ap.menu.stream.";
 const TOOLTIP_IDLE: &str = "Click to start streaming";
 const TOOLTIP_CONNECTING: &str = "Connecting...";
 
-struct TrayState {
+pub(crate) struct TrayState {
     settings: AppSettings,
     session: Arc<StreamSession>,
     receivers: Vec<RaopReceiver>,
@@ -40,59 +42,132 @@ struct TrayState {
     streaming_icon: Icon,
     tray: Option<TrayIcon>,
     settings_process: Option<Child>,
+    /// Hidden window (not on taskbar) so winit keeps pumping Win32 messages for the tray HWND.
+    pump_window: Option<Window>,
+}
+
+#[derive(Debug)]
+enum TrayWake {
+    Tray(TrayIconEvent),
+    Menu(MenuEvent),
 }
 
 struct TrayApp {
     state: TrayState,
+    log_wired: bool,
+    pump_ready: bool,
 }
 
 impl TrayApp {
-    fn poll(&mut self, event_loop: &ActiveEventLoop) {
-        while let Ok(ev) = MenuEvent::receiver().try_recv() {
-            handle_menu(&ev.id, &mut self.state);
-        }
-        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-            match ev {
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } => quick_start_stream(&mut self.state),
-                TrayIconEvent::DoubleClick { .. } => quick_start_stream(&mut self.state),
-                _ => {}
-            }
-        }
-
+    fn tick(&mut self, _event_loop: &ActiveEventLoop) {
         poll_settings_process(&mut self.state);
-        ensure_taskbar_window(event_loop, &mut self.state);
-        sync_taskbar_window(&mut self.state);
-        update_tray_icon(&self.state);
+        sync_status_after_connect_attempt(&mut self.state);
+        update_tray_icon(&mut self.state);
+    }
+
+    fn ensure_pump_window(&mut self, event_loop: &ActiveEventLoop) {
+        if self.pump_ready {
+            return;
+        }
+        let mut attrs = Window::default_attributes()
+            .with_title("win2ap")
+            .with_inner_size(LogicalSize::new(1.0, 1.0))
+            .with_visible(false)
+            .with_active(false)
+            .with_drag_and_drop(false);
+        #[cfg(windows)]
+        {
+            attrs = attrs.with_skip_taskbar(true);
+        }
+        match event_loop.create_window(attrs) {
+            Ok(w) => {
+                #[cfg(windows)]
+                w.set_skip_taskbar(true);
+                self.state.pump_window = Some(w);
+                self.pump_ready = true;
+            }
+            Err(e) => tracing::warn!("tray message pump window: {e}"),
+        }
+    }
+
+    fn ensure_tray(&mut self) -> anyhow::Result<()> {
+        if self.state.tray.is_some() {
+            return Ok(());
+        }
+        let menu = build_menu(
+            &self.state.settings,
+            &self.state.receivers,
+            &self.state.status,
+            self.state.session.is_active(),
+        );
+        let tray = TrayIconBuilder::new()
+            .with_id(TrayIconId::new("win2ap.main"))
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
+            .with_tooltip(TOOLTIP_IDLE)
+            .with_icon(self.state.idle_icon.clone())
+            .build()
+            .context("tray icon")?;
+        let _ = tray.set_visible(true);
+        self.state.tray = Some(tray);
+        Ok(())
+    }
+
+    fn handle_tray_event(&mut self, ev: TrayIconEvent) {
+        match ev {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } => quick_start_stream(&mut self.state),
+            TrayIconEvent::DoubleClick { .. } => quick_start_stream(&mut self.state),
+            _ => {}
+        }
     }
 }
 
-impl ApplicationHandler for TrayApp {
+impl ApplicationHandler<TrayWake> for TrayApp {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        if cause != StartCause::Init {
+            return;
+        }
+        self.ensure_pump_window(event_loop);
+        if let Err(e) = self.ensure_tray() {
+            tracing::error!("tray icon: {e:#}");
+        }
+        refresh_receivers(&mut self.state);
+        if !self.log_wired {
+            wire_log_watch(Arc::clone(&self.state.session));
+            self.log_wired = true;
+        }
+        self.tick(event_loop);
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        ensure_taskbar_window(event_loop, &mut self.state);
-        self.poll(event_loop);
+        self.tick(event_loop);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.tick(event_loop);
+        let next = Instant::now() + Duration::from_millis(400);
+        event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: TrayWake) {
+        match event {
+            TrayWake::Menu(ev) => handle_menu(&ev.id, &mut self.state),
+            TrayWake::Tray(ev) => self.handle_tray_event(ev),
+        }
+        self.tick(event_loop);
     }
 
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
         _window_id: WindowId,
-        event: WindowEvent,
+        _event: WindowEvent,
     ) {
-        if matches!(event, WindowEvent::CloseRequested) {
-            if let Some(w) = &self.state.taskbar_window {
-                let _ = w.set_visible(false);
-            }
-        }
-        self.poll(event_loop);
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        event_loop.set_control_flow(ControlFlow::Wait);
-        self.poll(event_loop);
+        self.tick(event_loop);
     }
 }
 
@@ -103,47 +178,42 @@ pub fn run_tray() -> anyhow::Result<()> {
     let idle_icon = load_icon("tray.ico")?;
     let streaming_icon = load_icon("tray-streaming.ico")?;
     let session = Arc::new(StreamSession::new());
-    let menu = build_menu(&settings, &[], "win2ap — starting…", session.is_active());
-    let mut tray = TrayIconBuilder::new()
-        .with_id(TrayIconId::new("win2ap.main"))
-        .with_menu(Box::new(menu))
-        .with_menu_on_left_click(false)
-        .with_tooltip(TOOLTIP_IDLE)
-        .with_icon(idle_icon.clone())
-        .build()
-        .context("tray icon")?;
-    if settings.show_in_taskbar {
-        let _ = tray.set_visible(true);
-    }
-
-    let mut state = TrayState {
+    let state = TrayState {
         settings,
         session: Arc::clone(&session),
         receivers: Vec::new(),
         status: "Scanning for receivers…".into(),
         idle_icon,
         streaming_icon,
-        tray: Some(tray),
+        tray: None,
         settings_process: None,
+        pump_window: None,
     };
 
-  refresh_receivers(&mut state);
-  wire_log_watch(Arc::clone(&session));
-
-    let event_loop = EventLoop::builder()
+    let event_loop = EventLoop::<TrayWake>::with_user_event()
         .with_any_thread(true)
         .build()
         .context("event loop")?;
 
-    let mut app = TrayApp { state };
+    let proxy = event_loop.create_proxy();
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        let _ = proxy.send_event(TrayWake::Tray(event));
+    }));
+    let proxy = event_loop.create_proxy();
+    MenuEvent::set_event_handler(Some(move |event| {
+        let _ = proxy.send_event(TrayWake::Menu(event));
+    }));
+
+    let mut app = TrayApp {
+        state,
+        log_wired: false,
+        pump_ready: false,
+    };
     event_loop.run_app(&mut app)?;
     Ok(())
 }
 
-fn sync_tray_taskbar_visibility(state: &mut TrayState) {
-    if !state.settings.show_in_taskbar {
-        return;
-    }
+fn ensure_tray_icon_visible(state: &mut TrayState) {
     if let Some(tray) = state.tray.as_mut() {
         let _ = tray.set_visible(true);
     }
@@ -158,7 +228,7 @@ fn poll_settings_process(state: &mut TrayState) {
             state.settings_process = None;
             state.settings = AppSettings::load();
             apply_startup_registration(&state.settings);
-            sync_tray_taskbar_visibility(state);
+            ensure_tray_icon_visible(state);
             rebuild_tray_menu(state);
         }
         Ok(None) => {}
@@ -220,7 +290,7 @@ fn handle_menu(id: &MenuId, state: &mut TrayState) {
 }
 
 fn quick_start_stream(state: &mut TrayState) {
-    if state.session.is_active() {
+    if state.session.is_active() || state.status.starts_with("Connecting") {
         return;
     }
 
@@ -234,15 +304,18 @@ fn quick_start_stream(state: &mut TrayState) {
         return;
     }
 
-    if let Some(host) = state.settings.last_receiver_host.clone() {
-        let port = state.settings.last_receiver_port;
-        let name = state
-            .settings
-            .last_receiver_name
-            .clone()
-            .unwrap_or_else(|| host.clone());
-        start_stream(state, host, port, name);
-        return;
+    if let (Some(host), port) = (
+        state.settings.last_receiver_host.as_deref(),
+        state.settings.last_receiver_port,
+    ) {
+        if let Some(r) = state
+            .receivers
+            .iter()
+            .find(|r| r.host == host && r.port == port)
+        {
+            start_stream(state, r.host.clone(), r.port, r.name.clone());
+            return;
+        }
     }
 
     if state.receivers.is_empty() {
@@ -324,18 +397,7 @@ fn refresh_receivers(state: &mut TrayState) {
     match rt.block_on(discover_receivers()) {
         Ok(list) => {
             state.receivers = list;
-            if state.receivers.is_empty() {
-                state.status = "No AirPlay receivers found".into();
-            } else if let Some(host) = &state.settings.last_receiver_host {
-                let n = state
-                    .settings
-                    .last_receiver_name
-                    .as_deref()
-                    .unwrap_or(host);
-                state.status = format!("Ready — last: {n}");
-            } else {
-                state.status = "Ready — pick a receiver".into();
-            }
+            set_idle_ready_status(state);
         }
         Err(e) => {
             state.receivers.clear();
@@ -343,6 +405,32 @@ fn refresh_receivers(state: &mut TrayState) {
         }
     }
     rebuild_tray_menu(state);
+}
+
+fn set_idle_ready_status(state: &mut TrayState) {
+    if state.receivers.is_empty() {
+        state.status = "No AirPlay receivers found".into();
+    } else if let Some(host) = &state.settings.last_receiver_host {
+        let n = state
+            .settings
+            .last_receiver_name
+            .as_deref()
+            .unwrap_or(host);
+        state.status = format!("Ready — last: {n}");
+    } else {
+        state.status = "Ready — pick a receiver".into();
+    }
+}
+
+fn sync_status_after_connect_attempt(state: &mut TrayState) {
+    if !state.status.starts_with("Connecting") || state.session.is_active() {
+        return;
+    }
+    let phase = state.session.phase();
+    if matches!(phase, StreamPhase::Idle | StreamPhase::Error) {
+        set_idle_ready_status(state);
+        rebuild_tray_menu(state);
+    }
 }
 
 fn rebuild_tray_menu(state: &mut TrayState) {
@@ -358,7 +446,7 @@ fn rebuild_tray_menu(state: &mut TrayState) {
 }
 
 fn update_tray_icon(state: &mut TrayState) {
-    sync_tray_taskbar_visibility(state);
+    ensure_tray_icon_visible(state);
     let Some(tray) = state.tray.as_ref() else {
         return;
     };
@@ -373,6 +461,7 @@ fn update_tray_icon(state: &mut TrayState) {
         StreamPhase::Pairing => TOOLTIP_CONNECTING.to_string(),
         StreamPhase::Streaming => truncate_tooltip(&state.status),
         _ if state.status.starts_with("Connecting") => TOOLTIP_CONNECTING.to_string(),
+        _ if idle_status_tooltip(&state.status) => truncate_tooltip(&state.status),
         _ => TOOLTIP_IDLE.to_string(),
     };
     let _ = tray.set_tooltip(Some(&tooltip));
@@ -384,6 +473,10 @@ fn truncate_tooltip(text: &str) -> String {
     } else {
         text.to_string()
     }
+}
+
+fn idle_status_tooltip(status: &str) -> bool {
+    !status.starts_with("Ready —") && status != "Stopped"
 }
 
 fn menu_item(id: impl Into<MenuId>, text: impl AsRef<str>, enabled: bool) -> MenuItem {

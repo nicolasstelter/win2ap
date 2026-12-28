@@ -17,3 +17,6 @@ publish-*/
 # Added by cargo
 
 /target
+
+# Legacy packaged copy (use target\release\win2ap.exe only)
+/release/

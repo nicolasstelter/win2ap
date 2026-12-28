@@ -96,3 +96,10 @@ Phases 1–3 (through T005) deliver core left-click start.
 2. T006–T008 feedback paths
 3. T009–T010 active guard + double-click alignment
 4. T011–T012 validate
+
+## Phase 7: Convergence
+
+- [x] T013 In `quick_start_stream`, use remembered receiver only when `last_receiver_host`/`last_receiver_port` match an entry in `state.receivers`; otherwise fall through to sole-receiver or ambiguous-target feedback per FR-002 (`partial`)
+- [x] T014 Treat in-flight connect (`status` starts with `Connecting`) like an active session: `quick_start_stream` must no-op and must not spawn a second `start_stream` thread per FR-005 and SC-004 (`partial`)
+- [x] T015 On stream start failure after left-click, reset tray `status` to a recoverable idle message (e.g. re-run post-refresh status logic) and `rebuild_tray_menu` on the UI thread per FR-009 (`partial`)
+- [x] T016 When quick-start cannot proceed, set tray tooltip to the feedback `status` (or truncated) instead of only `TOOLTIP_IDLE`, so left-click users see guidance without opening the menu per FR-004 and US2 (`partial`)

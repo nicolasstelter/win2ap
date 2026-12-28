@@ -8,6 +8,8 @@ use cidermill_airplay::audio::{
 };
 use cidermill_airplay::pairing::HapCredentials;
 use cidermill_airplay::client::PinKind;
+use cidermill_airplay::session::events::EventInbox;
+use cidermill_airplay::session::EventChannel;
 use cidermill_airplay::{Auth, ControlChannel, NtpTimestamp, OsRng};
 use crossbeam_channel::Receiver;
 use std::net::UdpSocket;
@@ -29,13 +31,14 @@ pub struct AirPlaySender;
 impl AirPlaySender {
     pub fn run(
         cfg: SenderConfig<'_>,
-        pcm_rx: Receiver<[i16; PCM_FRAME_SAMPLES]>,
-        pin_rx: Receiver<String>,
+        pcm_rx: &Receiver<[i16; PCM_FRAME_SAMPLES]>,
+        pin_rx: &Receiver<String>,
         stop: Arc<AtomicBool>,
         mut on_log: impl FnMut(&str) + Send + 'static,
     ) -> anyhow::Result<()> {
         let mut channel = ControlChannel::builder(cfg.host)
             .port(cfg.port)
+            .client_name(cfg.name)
             .timeout(Duration::from_secs(60))
             .connect()
             .map_err(|e| anyhow::anyhow!("connect failed: {e}"))?;
@@ -61,7 +64,11 @@ impl AirPlaySender {
             on_log("Pair-verify on this connection.");
         }
 
-        let _media_session = channel.start_media_session()?;
+        let mut media_session = channel.start_media_session()?;
+        if let Some(events) = media_session.events.take() {
+            spawn_event_pump(events, Arc::clone(&stop));
+        }
+        let _media_session = media_session;
         on_log("READY");
         on_log("Connected — streaming PC audio.");
 
@@ -86,7 +93,8 @@ impl AirPlaySender {
         let mut audio_started = false;
         let mut ready_streaming = false;
         let mut last_backpressure_log = Instant::now();
-        let max_stash_frames = (stability.prebuffer_frames() as usize + 10).clamp(8, 24);
+        let mut prebuffer_logged = false;
+        let max_stash_frames = (stability.prebuffer_frames() as usize + 4).clamp(6, 14);
         let max_stash_samples = max_stash_frames * PCM_FRAME_SAMPLES;
         let target_stash_frames = stability.prebuffer_frames().max(2) as usize;
 
@@ -121,19 +129,10 @@ impl AirPlaySender {
                         data.peer_addr()?.ip(),
                         now,
                     )?
-                    .with_latency_frames(stability.effective_latency_frames().max(0) as u32);
+                    // NTP realtime: receiver adds its own playout delay; extra frames skew sync.
+                    .with_latency_frames(0);
                     streaming = Some((sender, now));
                     ready_streaming = true;
-                    let pre = stability.prebuffer_frames() as usize * PCM_FRAME_SAMPLES;
-                    while stash.len() < pre {
-                        if let Ok(frame) = pcm_rx.recv_timeout(Duration::from_millis(50)) {
-                            stash.extend_from_slice(&frame);
-                        }
-                    }
-                    on_log(&format!(
-                        "Audio pre-buffer ready ({} frames).",
-                        stash.len() / PCM_FRAME_SAMPLES
-                    ));
                 }
                 Action::Finished => return Ok(()),
                 Action::Failed { reason, .. } => {
@@ -141,12 +140,21 @@ impl AirPlaySender {
                 }
                 _ => {
                     // One frame per tick so RTSP /feedback and control stay on schedule.
-                    if let Ok(frame) = pcm_rx.try_recv() {
-                        stash.extend_from_slice(&frame);
+                    if stash.len() < max_stash_samples {
+                        if let Ok(frame) = pcm_rx.try_recv() {
+                            stash.extend_from_slice(&frame);
+                        }
                     }
                     let pre_bytes = stability.prebuffer_frames() as usize * PCM_FRAME_SAMPLES;
                     if ready_streaming && !audio_started && stash.len() >= pre_bytes {
                         audio_started = true;
+                        if !prebuffer_logged {
+                            prebuffer_logged = true;
+                            on_log(&format!(
+                                "Audio pre-buffer ready ({} frames).",
+                                stash.len() / PCM_FRAME_SAMPLES
+                            ));
+                        }
                     }
                     let stash_frames = stash.len() / PCM_FRAME_SAMPLES;
                     let pressure_threshold = stability.prebuffer_frames() + 4;
@@ -175,38 +183,58 @@ impl AirPlaySender {
                     if let Ok((read, from)) = control.recv_from(&mut buffer) {
                         sender.receive_control(&buffer[..read], from);
                     }
-                    match sender.next_action(now, NtpTimestamp::now()) {
-                        RealtimeAction::Send(out) => {
-                            let _ = control.send_to(out.data, out.to);
+                    let need = format.frames_per_packet as usize * format.channels as usize;
+                    let ntp = NtpTimestamp::now();
+                    let backlog_frames = stash_frames.saturating_sub(target_stash_frames);
+                    if audio_started && backlog_frames > 6 {
+                        let due = sender.next_packet_due();
+                        if now > due + Duration::from_millis(40) {
+                            let _ = sender.skip_to_backlog(due, now);
                         }
-                        RealtimeAction::Audio => {
-                            if !audio_started {
-                                std::thread::sleep(Duration::from_millis(2));
-                                continue;
+                    }
+                    let mut sent_audio = 0u32;
+                    loop {
+                        let now = clock.elapsed();
+                        match sender.next_action(now, ntp) {
+                            RealtimeAction::Send(out) => {
+                                let _ = control.send_to(out.data, out.to);
                             }
-                            sender.skip_to_backlog(sender.next_packet_due(), now);
-                            let need = format.frames_per_packet as usize * format.channels as usize;
-                            if stash.len() < need {
-                                continue;
-                            }
-                            let chunk: Vec<i32> = stash
-                                .drain(..need)
-                                .map(|s| i32::from(s))
-                                .collect();
-                            match data.send(sender.packet(&chunk)?) {
-                                Ok(_) => {}
-                                Err(_) => {
-                                    on_log(&HealthEpisode::RtpBackpressure.format_line(
-                                        "RTP queue full",
-                                    ));
-                                    let _ = stability.record_stress("rtp_backpressure");
+                            RealtimeAction::Audio => {
+                                if !audio_started {
+                                    break;
+                                }
+                                if stash.len() < need {
+                                    break;
+                                }
+                                let chunk: Vec<i32> = stash
+                                    .drain(..need)
+                                    .map(i32::from)
+                                    .collect();
+                                match data.send(sender.packet(&chunk)?) {
+                                    Ok(_) => {
+                                        sent_audio += 1;
+                                        if sent_audio >= 4 || stash.len() < need * 2 {
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => {
+                                        on_log(&HealthEpisode::RtpBackpressure.format_line(
+                                            "RTP queue full",
+                                        ));
+                                        let _ = stability.record_stress("rtp_backpressure");
+                                        break;
+                                    }
                                 }
                             }
-                        }
-                        RealtimeAction::Wait(until) => {
-                            std::thread::sleep(
-                                until.saturating_sub(now).min(Duration::from_millis(10)),
-                            );
+                            RealtimeAction::Wait(until) => {
+                                if sent_audio > 0 {
+                                    break;
+                                }
+                                std::thread::sleep(
+                                    until.saturating_sub(now).min(Duration::from_millis(2)),
+                                );
+                                break;
+                            }
                         }
                     }
                     if let Some(line) = stability.evaluate_tier_down() {
@@ -218,6 +246,31 @@ impl AirPlaySender {
         state.stop();
         Ok(())
     }
+}
+
+/// Answers `POST /command` on the event channel (required after RECORD or the TV drops RTSP).
+fn spawn_event_pump(mut events: EventChannel, stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let mut inbox = EventInbox::new();
+        while !stop.load(Ordering::SeqCst) {
+            match events.poll() {
+                Ok(bytes) if !bytes.is_empty() => {
+                    let pushed = inbox.push(&bytes);
+                    if !pushed.received().is_empty()
+                        && events.respond(&pushed.reply_bytes()).is_err()
+                    {
+                        break;
+                    }
+                    if pushed.desynced().is_some() {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
 }
 
 pub fn load_credentials(host: &str, port: u16) -> Option<HapCredentials> {

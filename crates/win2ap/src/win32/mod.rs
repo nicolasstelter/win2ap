@@ -3,3 +3,5 @@ pub mod console;
 pub mod dialog;
 pub mod single_instance;
 pub mod startup;
+#[cfg(windows)]
+pub mod tray_icon_settings;

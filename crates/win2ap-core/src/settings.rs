@@ -72,6 +72,8 @@ impl AppSettings {
         if !StreamingProfileResolver::is_valid_delay(self.playback_delay_ms) {
             self.playback_delay_ms = StreamingProfileResolver::DEFAULT_DELAY_MS;
         }
+        // Tray-only app; legacy C# optional taskbar window is not used in Rust.
+        self.show_in_taskbar = false;
     }
 
     pub fn copy_from(&mut self, other: &AppSettings) {

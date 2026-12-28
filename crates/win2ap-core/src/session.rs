@@ -7,6 +7,7 @@ use crate::health::HealthCounters;
 use crate::paths::AppPaths;
 use crate::profile::{EffectiveStreamProfile, StreamProfileOverrides, StreamingProfileResolver};
 use crate::sender::{load_credentials, AirPlaySender, SenderConfig};
+use crate::stability::StabilityController;
 use crate::settings::AppSettings;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use parking_lot::Mutex;
@@ -166,23 +167,50 @@ impl StreamSession {
         inner.stop.store(false, Ordering::SeqCst);
 
         let handle = std::thread::spawn(move || {
-            let result = AirPlaySender::run(
-                SenderConfig {
-                    host: &host_c,
-                    port,
-                    name: "win2ap",
-                    credentials: creds,
-                    profile: &profile_c,
-                    pin: None,
-                },
-                pcm_rx,
-                pin_rx,
-                stop_flag,
-                move |line| log_session.emit_log(line),
-            );
-            if let Err(e) = result {
-                log_err.emit_log(&format!("Error: {e:#}"));
-                *inner.phase.lock() = StreamPhase::Error;
+            let mut stability = StabilityController::new(&profile_c);
+            let mut creds = creds;
+            loop {
+                if stop_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                let result = AirPlaySender::run(
+                    SenderConfig {
+                        host: &host_c,
+                        port,
+                        name: "win2ap",
+                        credentials: creds.clone(),
+                        profile: &profile_c,
+                        pin: None,
+                    },
+                    &pcm_rx,
+                    &pin_rx,
+                    Arc::clone(&stop_flag),
+                    {
+                        let log_session = log_session.clone();
+                        move |line| log_session.emit_log(line)
+                    },
+                );
+                match result {
+                    Ok(()) => break,
+                    Err(e) => {
+                        if stop_flag.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let attempt = stability.next_reconnect_attempt();
+                        if attempt > StabilityController::MAX_RECONNECT {
+                            log_err.emit_log(&format!("Error: {e:#} (gave up reconnecting)"));
+                            *inner.phase.lock() = StreamPhase::Error;
+                            break;
+                        }
+                        creds = load_credentials(&host_c, port).or(creds);
+                        let delay = stability.reconnect_delay_ms();
+                        log_err.emit_log(&format!(
+                            "[health] episode=reconnect attempt={attempt} in {delay}ms ({e:#})"
+                        ));
+                        let _ = stability.record_stress("reconnecting");
+                        std::thread::sleep(Duration::from_millis(delay));
+                    }
+                }
             }
         });
         *self.inner.worker.lock() = Some(handle);

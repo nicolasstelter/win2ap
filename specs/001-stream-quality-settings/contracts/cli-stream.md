@@ -20,7 +20,7 @@ Existing flags (`--port`, `--pin`, `--name`) unchanged.
 
 1. Load `AppSettings` from `%LOCALAPPDATA%\win2ap\settings.json`.
 2. Merge CLI flags into effective profile (see `research.md` precedence).
-3. Pass resolved values to `AirPlayStreamSession.StartAsync` (new optional parameter or internal resolver).
+3. Apply resolved values in `StreamSession` / `win2ap-core` profile and stability layers.
 4. Print effective preset and delay when streaming starts (stdout).
 5. Write human-readable lines to `%LOCALAPPDATA%\win2ap\stream.log` on session start, e.g.  
    `stream profile: quality=balanced delay=80ms (source=settings)`.
