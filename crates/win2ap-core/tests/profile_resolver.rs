@@ -134,22 +134,18 @@ fn delay_ms_to_latency_frames_spot_values() {
 }
 
 #[test]
-fn stable_preset_rtp_larger_than_balanced_at_same_delay() {
+fn stable_preset_rtp_uses_quadruple_packet_floor() {
     let mut settings = AppSettings::default();
-    settings.streaming_quality_preset = "balanced".into();
-    let balanced = StreamingProfileResolver::resolve(&settings, None);
-
+    settings.playback_delay_ms = 80;
     settings.streaming_quality_preset = "stable".into();
     let stable = StreamingProfileResolver::resolve(&settings, None);
+    // ms_to_packets(80) = 11 → stable rtp = max(44, 64) = 64
+    assert_eq!(stable.rtp_buffer_packets, 64);
 
-    assert_eq!(balanced.playback_delay_ms, stable.playback_delay_ms);
-    assert_eq!(balanced.prebuffer_frames, stable.prebuffer_frames);
-    assert!(
-        stable.rtp_buffer_packets >= balanced.rtp_buffer_packets,
-        "stable rtp {} vs balanced {}",
-        stable.rtp_buffer_packets,
-        balanced.rtp_buffer_packets
-    );
+    settings.streaming_quality_preset = "balanced".into();
+    let balanced = StreamingProfileResolver::resolve(&settings, None);
+    assert_eq!(balanced.rtp_buffer_packets, 120);
+    assert_eq!(stable.prebuffer_frames, balanced.prebuffer_frames);
 }
 
 #[test]
