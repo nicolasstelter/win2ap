@@ -107,9 +107,13 @@ fn capture_loop(tx: Sender<FramePcm>, device_id: Option<&str>, stop: Arc<AtomicB
                 pipeline.push_stereo(l, r)?;
             }
             for frame in pipeline.drain_frames() {
-                if tx.send(frame).is_err() {
-                    audio_client.stop_stream()?;
-                    return Ok(());
+                match tx.try_send(frame) {
+                    Ok(()) => {}
+                    Err(crossbeam_channel::TrySendError::Full(_)) => break,
+                    Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+                        audio_client.stop_stream()?;
+                        return Ok(());
+                    }
                 }
             }
         }

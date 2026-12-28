@@ -36,6 +36,7 @@ impl AirPlaySender {
     ) -> anyhow::Result<()> {
         let mut channel = ControlChannel::builder(cfg.host)
             .port(cfg.port)
+            .timeout(Duration::from_secs(60))
             .connect()
             .map_err(|e| anyhow::anyhow!("connect failed: {e}"))?;
 
@@ -60,7 +61,7 @@ impl AirPlaySender {
             on_log("Pair-verify on this connection.");
         }
 
-        let _session = channel.start_media_session()?;
+        let _media_session = channel.start_media_session()?;
         on_log("READY");
         on_log("Connected — streaming PC audio.");
 
@@ -85,16 +86,22 @@ impl AirPlaySender {
         let mut audio_started = false;
         let mut ready_streaming = false;
         let mut last_backpressure_log = Instant::now();
-        let max_stash_samples = {
-            let frames = stability.effective_latency_frames().max(8) as usize + 12;
-            frames * PCM_FRAME_SAMPLES
-        };
+        let max_stash_frames = (stability.prebuffer_frames() as usize + 10).clamp(8, 24);
+        let max_stash_samples = max_stash_frames * PCM_FRAME_SAMPLES;
+        let target_stash_frames = stability.prebuffer_frames().max(2) as usize;
 
         while !stop.load(Ordering::SeqCst) {
             let now = clock.elapsed();
             match state.poll(now) {
                 Action::Send { step, request } => {
-                    let response = channel.session_request(request)?;
+                    let response = match channel.session_request(request) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            on_log(&HealthEpisode::Disconnect.format_line(&format!("{e:#}")));
+                            let _ = stability.record_stress("disconnect");
+                            return Err(e.into());
+                        }
+                    };
                     if let (Step::SetParameter(push), false) = (step, response.is_success()) {
                         on_log(&format!("receiver refused push {push:?} ({})", response.status));
                     }
@@ -133,7 +140,8 @@ impl AirPlaySender {
                     anyhow::bail!("AirPlay failed: {reason}");
                 }
                 _ => {
-                    while let Ok(frame) = pcm_rx.try_recv() {
+                    // One frame per tick so RTSP /feedback and control stay on schedule.
+                    if let Ok(frame) = pcm_rx.try_recv() {
                         stash.extend_from_slice(&frame);
                     }
                     let pre_bytes = stability.prebuffer_frames() as usize * PCM_FRAME_SAMPLES;
@@ -142,9 +150,12 @@ impl AirPlaySender {
                     }
                     let stash_frames = stash.len() / PCM_FRAME_SAMPLES;
                     let pressure_threshold = stability.prebuffer_frames() + 4;
+                    let target_samples = target_stash_frames * PCM_FRAME_SAMPLES;
                     if stash.len() > max_stash_samples {
-                        let drop = stash.len() - max_stash_samples;
-                        stash.drain(0..drop);
+                        let drop = stash.len().saturating_sub(target_samples);
+                        if drop > 0 {
+                            stash.drain(0..drop);
+                        }
                     }
                     if audio_started
                         && stash_frames > pressure_threshold as usize
