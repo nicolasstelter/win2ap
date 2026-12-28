@@ -155,7 +155,7 @@ async fn pick_and_stream(rest: &[String]) -> i32 {
     stream_with_args(&args).await
 }
 
-struct StreamOpts {
+pub(crate) struct StreamOpts {
     host: Option<String>,
     port: u16,
     pin: Option<String>,
@@ -308,4 +308,127 @@ Notes:
 "
     );
     1
+}
+
+#[cfg(test)]
+mod parse_stream_args_tests {
+    use super::parse_stream_args;
+    use win2ap_core::profile::{StreamProfileOverrides, StreamingProfileResolver};
+
+    fn args(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn host_positional_and_defaults() {
+        let o = parse_stream_args(&args(&["192.168.1.10"])).expect("parse");
+        assert_eq!(o.host.as_deref(), Some("192.168.1.10"));
+        assert_eq!(o.port, 7000);
+        assert!(o.pin.is_none());
+        assert_eq!(o.name, "win2ap");
+        assert!(o.overrides.is_none());
+    }
+
+    #[test]
+    fn port_pin_name_flags() {
+        let o = parse_stream_args(&args(&[
+            "tv.local",
+            "--port",
+            "5000",
+            "--pin",
+            "1234",
+            "--name",
+            "Office",
+        ]))
+        .expect("parse");
+        assert_eq!(o.host.as_deref(), Some("tv.local"));
+        assert_eq!(o.port, 5000);
+        assert_eq!(o.pin.as_deref(), Some("1234"));
+        assert_eq!(o.name, "Office");
+    }
+
+    #[test]
+    fn delay_and_quality_populate_overrides() {
+        let o = parse_stream_args(&args(&[
+            "h",
+            "--delay-ms",
+            "120",
+            "--quality",
+            "fidelity",
+        ]))
+        .expect("parse");
+        let ov = o.overrides.expect("overrides");
+        assert_eq!(ov.delay_ms, Some(120));
+        assert_eq!(ov.quality_preset.as_deref(), Some("fidelity"));
+    }
+
+    #[test]
+    fn delay_ms_valid_boundaries() {
+        let min = StreamingProfileResolver::MIN_DELAY_MS;
+        let max = StreamingProfileResolver::MAX_DELAY_MS;
+        assert!(parse_stream_args(&args(&["h", "--delay-ms", &min.to_string()])).is_some());
+        assert!(parse_stream_args(&args(&["h", "--delay-ms", &max.to_string()])).is_some());
+    }
+
+    #[test]
+    fn delay_ms_invalid_out_of_range() {
+        let below = (StreamingProfileResolver::MIN_DELAY_MS - 1).to_string();
+        let above = (StreamingProfileResolver::MAX_DELAY_MS + 1).to_string();
+        assert!(parse_stream_args(&args(&["h", "--delay-ms", &below])).is_none());
+        assert!(parse_stream_args(&args(&["h", "--delay-ms", &above])).is_none());
+    }
+
+    #[test]
+    fn quality_invalid_preset() {
+        assert!(parse_stream_args(&args(&["h", "--quality", "turbo"])).is_none());
+    }
+
+    #[test]
+    fn quality_valid_presets() {
+        for p in ["balanced", "fidelity", "stable", "Balanced"] {
+            let o = parse_stream_args(&args(&["h", "--quality", p])).expect("parse");
+            let ov = o.overrides.expect("overrides");
+            assert_eq!(ov.quality_preset.as_deref(), Some(p));
+        }
+    }
+
+    #[test]
+    fn unknown_flag_returns_none() {
+        assert!(parse_stream_args(&args(&["h", "--bogus"])).is_none());
+    }
+
+    #[test]
+    fn incomplete_flag_returns_none() {
+        assert!(parse_stream_args(&args(&["h", "--port"])).is_none());
+    }
+
+    #[test]
+    fn invalid_port_returns_none() {
+        assert!(parse_stream_args(&args(&["h", "--port", "nope"])).is_none());
+    }
+
+    #[test]
+    fn delay_only_sets_overrides_without_quality() {
+        let o = parse_stream_args(&args(&["h", "--delay-ms", "80"])).expect("parse");
+        let ov = o.overrides.expect("overrides");
+        assert_eq!(ov.delay_ms, Some(80));
+        assert!(ov.quality_preset.is_none());
+    }
+
+    #[test]
+    fn quality_only_sets_overrides_without_delay() {
+        let o = parse_stream_args(&args(&["h", "--quality", "stable"])).expect("parse");
+        let ov = o.overrides.expect("overrides");
+        assert!(ov.delay_ms.is_none());
+        assert_eq!(ov.quality_preset.as_deref(), Some("stable"));
+    }
+
+    #[test]
+    fn overrides_type_matches_stream_profile_overrides() {
+        let o = parse_stream_args(&args(&["h", "--delay-ms", "100", "--quality", "balanced"]))
+            .expect("parse");
+        let ov: StreamProfileOverrides = o.overrides.unwrap();
+        assert_eq!(ov.delay_ms, Some(100));
+        assert_eq!(ov.quality_preset.as_deref(), Some("balanced"));
+    }
 }

@@ -158,3 +158,69 @@ pub(crate) fn unquote(s: &str) -> String {
         s.to_string()
     }
 }
+
+#[cfg(test)]
+mod startup_path_tests {
+    use super::{paths_match, unquote};
+    use std::io::Write;
+    use std::path::Path;
+
+    #[test]
+    fn unquote_strips_surrounding_double_quotes() {
+        assert_eq!(unquote(r#""C:\Program Files\win2ap.exe""#), r"C:\Program Files\win2ap.exe");
+    }
+
+    #[test]
+    fn unquote_leaves_unquoted_unchanged() {
+        assert_eq!(unquote(r"C:\win2ap\win2ap.exe"), r"C:\win2ap\win2ap.exe");
+    }
+
+    #[test]
+    fn unquote_single_quote_only_is_not_stripped() {
+        assert_eq!(unquote("\"only"), "\"only");
+        assert_eq!(unquote("only\""), "only\"");
+    }
+
+    #[test]
+    fn paths_match_same_file_quoted_registration() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("win2ap.exe");
+        {
+            let mut f = std::fs::File::create(&file).expect("create");
+            writeln!(f, "stub").expect("write");
+        }
+        let current = Path::new(&file);
+        let canon = current.canonicalize().ok();
+        if canon.is_none() {
+            return;
+        }
+        let quoted = format!("\"{}\"", canon.unwrap().display());
+        assert!(paths_match(&quoted, current));
+    }
+
+    #[test]
+    fn paths_match_different_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let a = dir.path().join("a.exe");
+        let b = dir.path().join("b.exe");
+        std::fs::File::create(&a).expect("create a");
+        std::fs::File::create(&b).expect("create b");
+        let ca = a.canonicalize().ok();
+        let cb = b.canonicalize().ok();
+        if ca.is_none() || cb.is_none() {
+            return;
+        }
+        assert!(!paths_match(&ca.unwrap().to_string_lossy(), Path::new(&b)));
+    }
+
+    #[test]
+    fn paths_match_nonexistent_registered_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("real.exe");
+        std::fs::File::create(&file).expect("create");
+        if file.canonicalize().is_err() {
+            return;
+        }
+        assert!(!paths_match(r"C:\no\such\win2ap.exe", Path::new(&file)));
+    }
+}
