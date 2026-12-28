@@ -194,4 +194,22 @@ mod tests {
         assert_eq!(p.prebuffer_frames, 1);
         assert!(!p.stability_adapt);
     }
+
+    #[test]
+    fn cli_overrides_settings_delay() {
+        let s = AppSettings::default();
+        let cli = StreamProfileOverrides {
+            delay_ms: Some(100),
+            quality_preset: None,
+        };
+        let p = StreamingProfileResolver::resolve(&s, Some(&cli));
+        assert_eq!(p.playback_delay_ms, 100);
+        assert_eq!(p.delay_source, OverrideSource::Cli);
+    }
+
+    #[test]
+    fn delay_latency_linear_scaling() {
+        assert_eq!(StreamingProfileResolver::delay_ms_to_latency_frames(80), 4410);
+        assert_eq!(StreamingProfileResolver::delay_ms_to_latency_frames(200), 11025);
+    }
 }

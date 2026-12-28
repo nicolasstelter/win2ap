@@ -6,6 +6,7 @@ use fixtures::{
     run_delay_validity_table, run_profile_resolve_table, DelayValidityCase, ProfileResolveCase,
 };
 use win2ap_core::profile::{OverrideSource, StreamingProfileResolver};
+use win2ap_core::AppSettings;
 
 #[test]
 fn profile_resolver_precedence_and_presets_table() {
@@ -130,4 +131,46 @@ fn is_valid_delay_boundary_table() {
 fn delay_ms_to_latency_frames_spot_values() {
     assert_eq!(StreamingProfileResolver::delay_ms_to_latency_frames(80), 4410);
     assert_eq!(StreamingProfileResolver::delay_ms_to_latency_frames(200), 11025);
+}
+
+#[test]
+fn stable_preset_rtp_larger_than_balanced_at_same_delay() {
+    let mut settings = AppSettings::default();
+    settings.streaming_quality_preset = "balanced".into();
+    let balanced = StreamingProfileResolver::resolve(&settings, None);
+
+    settings.streaming_quality_preset = "stable".into();
+    let stable = StreamingProfileResolver::resolve(&settings, None);
+
+    assert_eq!(balanced.playback_delay_ms, stable.playback_delay_ms);
+    assert_eq!(balanced.prebuffer_frames, stable.prebuffer_frames);
+    assert!(
+        stable.rtp_buffer_packets >= balanced.rtp_buffer_packets,
+        "stable rtp {} vs balanced {}",
+        stable.rtp_buffer_packets,
+        balanced.rtp_buffer_packets
+    );
+}
+
+#[test]
+fn fidelity_rtp_matches_packet_count_for_delay() {
+    let mut settings = AppSettings::default();
+    settings.streaming_quality_preset = "fidelity".into();
+    settings.playback_delay_ms = 200;
+    let p = StreamingProfileResolver::resolve(&settings, None);
+    // ms_to_packets(200) = ceil(200/1000 * 44100/352) = 26
+    assert_eq!(p.rtp_buffer_packets, 26);
+    assert_eq!(p.prebuffer_frames, 1);
+}
+
+#[test]
+fn summary_line_includes_sources() {
+    let mut settings = AppSettings::default();
+    settings.playback_delay_ms = 80;
+    settings.streaming_quality_preset = "balanced".into();
+    let p = StreamingProfileResolver::resolve(&settings, None);
+    let line = p.summary_line();
+    assert!(line.contains("balanced"));
+    assert!(line.contains("80"));
+    assert!(line.contains("settings"));
 }
