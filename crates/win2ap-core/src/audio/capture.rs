@@ -156,3 +156,47 @@ pub(crate) fn decode_stereo_frame(raw: &[u8], channels: usize, sample_type: &Sam
     };
     Some((l, r))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_float_stereo() {
+        let l = 0.25f32;
+        let r = -0.5f32;
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&l.to_le_bytes());
+        raw.extend_from_slice(&r.to_le_bytes());
+        let (dl, dr) = decode_stereo_frame(&raw, 2, &SampleType::Float).expect("decode");
+        assert!((dl - l).abs() < 1e-6);
+        assert!((dr - r).abs() < 1e-6);
+    }
+
+    #[test]
+    fn decode_float_mono_duplicates_channel() {
+        let l = 0.75f32;
+        let raw = l.to_le_bytes().to_vec();
+        let (dl, dr) = decode_stereo_frame(&raw, 1, &SampleType::Float).expect("decode");
+        assert!((dl - l).abs() < 1e-6);
+        assert!((dr - l).abs() < 1e-6);
+    }
+
+    #[test]
+    fn decode_int_stereo() {
+        let l_s: i16 = 16_000;
+        let r_s: i16 = -8_000;
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&l_s.to_le_bytes());
+        raw.extend_from_slice(&r_s.to_le_bytes());
+        let (dl, dr) = decode_stereo_frame(&raw, 2, &SampleType::Int).expect("decode");
+        assert!((dl - l_s as f32 / i16::MAX as f32).abs() < 1e-5);
+        assert!((dr - r_s as f32 / i16::MAX as f32).abs() < 1e-5);
+    }
+
+    #[test]
+    fn decode_short_buffer_returns_none() {
+        assert!(decode_stereo_frame(&[0u8; 3], 2, &SampleType::Float).is_none());
+        assert!(decode_stereo_frame(&[0u8; 1], 1, &SampleType::Int).is_none());
+    }
+}
