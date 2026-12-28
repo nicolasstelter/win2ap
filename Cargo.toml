@@ -31,6 +31,7 @@ windows = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Registry",
     "Win32_System_SystemServices",
+    "Win32_System_Console",
 ] }
 wasapi = "0.16"
 cidermill-airplay = "0.11"
