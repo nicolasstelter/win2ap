@@ -38,11 +38,29 @@ pub struct EffectiveStreamProfile {
 }
 
 impl EffectiveStreamProfile {
+    /// Frames required before first audio during startup warmup (fidelity = steady prebuffer).
+    pub fn warmup_prebuffer_frames(&self) -> i32 {
+        if self.quality_preset == "fidelity" {
+            self.prebuffer_frames
+        } else {
+            1
+        }
+    }
+
+    pub fn uses_stream_warmup(&self) -> bool {
+        self.quality_preset != "fidelity"
+    }
+
     pub fn summary_line(&self) -> String {
+        let adapt = if self.stability_adapt { 1 } else { 0 };
         format!(
-            "stream profile: quality={} delay={}ms (delay={}, quality={})",
+            "stream profile: quality={} delay={}ms prebuffer={} rtp>={} stability_adapt={} warmup={} (delay={}, quality={})",
             self.quality_preset,
             self.playback_delay_ms,
+            self.prebuffer_frames,
+            self.rtp_buffer_packets,
+            adapt,
+            if self.uses_stream_warmup() { 1 } else { 0 },
             self.delay_source.as_str(),
             self.quality_source.as_str(),
         )

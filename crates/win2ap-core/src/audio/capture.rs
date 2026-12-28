@@ -26,7 +26,7 @@ pub struct LoopbackCapture {
 
 impl LoopbackCapture {
     pub fn start(render_device_id: Option<&str>) -> anyhow::Result<Self> {
-        let (tx, rx) = crossbeam_channel::bounded(128);
+        let (tx, rx) = crossbeam_channel::bounded(256);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
         let id = render_device_id.map(|s| s.to_string());

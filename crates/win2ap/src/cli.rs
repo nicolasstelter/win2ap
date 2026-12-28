@@ -101,6 +101,7 @@ async fn stream_with_args(args: &[String]) -> i32 {
         None,
         &settings,
         opts.overrides,
+        None,
     ) {
         eprintln!("{e:#}");
         return 1;

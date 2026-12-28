@@ -26,6 +26,12 @@ pub struct SenderConfig<'a> {
     pub pin: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SendPhase {
+    Warmup,
+    Steady,
+}
+
 pub struct AirPlaySender;
 
 impl AirPlaySender {
@@ -86,6 +92,15 @@ impl AirPlaySender {
         );
         let mut state = AudioSendState::new(send_cfg);
         let mut stability = StabilityController::new(cfg.profile);
+        let steady_prebuffer_frames = cfg.profile.prebuffer_frames.max(1) as usize;
+        let warmup_prebuffer_frames = cfg.profile.warmup_prebuffer_frames().max(1) as usize;
+        let uses_warmup = cfg.profile.uses_stream_warmup();
+        let mut send_phase = if uses_warmup {
+            stability.set_adapt_enabled(false);
+            SendPhase::Warmup
+        } else {
+            SendPhase::Steady
+        };
         let clock = Instant::now();
         let mut streaming: Option<(RealtimeSender, Duration)> = None;
         let mut buffer = [0u8; 2048];
@@ -94,9 +109,11 @@ impl AirPlaySender {
         let mut ready_streaming = false;
         let mut last_backpressure_log = Instant::now();
         let mut prebuffer_logged = false;
-        let max_stash_frames = (stability.prebuffer_frames() as usize + 4).clamp(6, 14);
+        let mut warmup_full_since: Option<Instant> = None;
+        const WARMUP_HOLD: Duration = Duration::from_secs(1);
+        let max_stash_frames = (steady_prebuffer_frames + 4).clamp(6, 14);
         let max_stash_samples = max_stash_frames * PCM_FRAME_SAMPLES;
-        let target_stash_frames = stability.prebuffer_frames().max(2) as usize;
+        let target_stash_frames = steady_prebuffer_frames.max(2);
 
         while !stop.load(Ordering::SeqCst) {
             let now = clock.elapsed();
@@ -134,8 +151,17 @@ impl AirPlaySender {
                     streaming = Some((sender, now));
                     ready_streaming = true;
                 }
-                Action::Finished => return Ok(()),
+                Action::Finished => {
+                    if stop.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    on_log(&HealthEpisode::Disconnect.format_line("session finished"));
+                    let _ = stability.record_stress("disconnect");
+                    anyhow::bail!("AirPlay session ended");
+                }
                 Action::Failed { reason, .. } => {
+                    on_log(&HealthEpisode::Disconnect.format_line(&reason));
+                    let _ = stability.record_stress("disconnect");
                     anyhow::bail!("AirPlay failed: {reason}");
                 }
                 _ => {
@@ -145,19 +171,27 @@ impl AirPlaySender {
                             stash.extend_from_slice(&frame);
                         }
                     }
-                    let pre_bytes = stability.prebuffer_frames() as usize * PCM_FRAME_SAMPLES;
+                    let start_prebuffer_frames = match send_phase {
+                        SendPhase::Warmup => warmup_prebuffer_frames,
+                        SendPhase::Steady => stability.prebuffer_frames().max(1) as usize,
+                    };
+                    let pre_bytes = start_prebuffer_frames * PCM_FRAME_SAMPLES;
                     if ready_streaming && !audio_started && stash.len() >= pre_bytes {
                         audio_started = true;
                         if !prebuffer_logged {
                             prebuffer_logged = true;
+                            let tag = if send_phase == SendPhase::Warmup {
+                                "warmup"
+                            } else {
+                                "steady"
+                            };
                             on_log(&format!(
-                                "Audio pre-buffer ready ({} frames).",
+                                "Audio pre-buffer ready ({} frames, {tag}).",
                                 stash.len() / PCM_FRAME_SAMPLES
                             ));
                         }
                     }
                     let stash_frames = stash.len() / PCM_FRAME_SAMPLES;
-                    let pressure_threshold = stability.prebuffer_frames() + 4;
                     let target_samples = target_stash_frames * PCM_FRAME_SAMPLES;
                     if stash.len() > max_stash_samples {
                         let drop = stash.len().saturating_sub(target_samples);
@@ -165,7 +199,26 @@ impl AirPlaySender {
                             stash.drain(0..drop);
                         }
                     }
-                    if audio_started
+                    if send_phase == SendPhase::Warmup {
+                        if stash_frames >= steady_prebuffer_frames {
+                            let since = *warmup_full_since.get_or_insert_with(Instant::now);
+                            if since.elapsed() >= WARMUP_HOLD {
+                                send_phase = SendPhase::Steady;
+                                warmup_full_since = None;
+                                stability.set_adapt_enabled(cfg.profile.stability_adapt);
+                                on_log("Stream warmup complete — full buffering active.");
+                                on_log(
+                                    &HealthEpisode::Recovered
+                                        .format_line("stream_warmup_complete"),
+                                );
+                            }
+                        } else {
+                            warmup_full_since = None;
+                        }
+                    }
+                    let pressure_threshold = stability.prebuffer_frames() + 4;
+                    if send_phase == SendPhase::Steady
+                        && audio_started
                         && stash_frames > pressure_threshold as usize
                         && last_backpressure_log.elapsed() > Duration::from_secs(2)
                     {
@@ -186,12 +239,19 @@ impl AirPlaySender {
                     let need = format.frames_per_packet as usize * format.channels as usize;
                     let ntp = NtpTimestamp::now();
                     let backlog_frames = stash_frames.saturating_sub(target_stash_frames);
-                    if audio_started && backlog_frames > 6 {
+                    if send_phase == SendPhase::Steady
+                        && audio_started
+                        && backlog_frames > 6
+                    {
                         let due = sender.next_packet_due();
                         if now > due + Duration::from_millis(40) {
                             let _ = sender.skip_to_backlog(due, now);
                         }
                     }
+                    let max_packets_per_tick = match send_phase {
+                        SendPhase::Warmup => 2,
+                        SendPhase::Steady => 4,
+                    };
                     let mut sent_audio = 0u32;
                     loop {
                         let now = clock.elapsed();
@@ -213,7 +273,9 @@ impl AirPlaySender {
                                 match data.send(sender.packet(&chunk)?) {
                                     Ok(_) => {
                                         sent_audio += 1;
-                                        if sent_audio >= 4 || stash.len() < need * 2 {
+                                        if sent_audio >= max_packets_per_tick
+                                            || stash.len() < need * 2
+                                        {
                                             break;
                                         }
                                     }
@@ -221,7 +283,9 @@ impl AirPlaySender {
                                         on_log(&HealthEpisode::RtpBackpressure.format_line(
                                             "RTP queue full",
                                         ));
-                                        let _ = stability.record_stress("rtp_backpressure");
+                                        if send_phase == SendPhase::Steady {
+                                            let _ = stability.record_stress("rtp_backpressure");
+                                        }
                                         break;
                                     }
                                 }
@@ -237,8 +301,10 @@ impl AirPlaySender {
                             }
                         }
                     }
-                    if let Some(line) = stability.evaluate_tier_down() {
-                        on_log(&line);
+                    if send_phase == SendPhase::Steady {
+                        if let Some(line) = stability.evaluate_tier_down() {
+                            on_log(&line);
+                        }
                     }
                 }
             }
