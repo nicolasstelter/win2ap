@@ -40,8 +40,6 @@ struct TrayState {
     streaming_icon: Icon,
     tray: Option<TrayIcon>,
     settings_process: Option<Child>,
-    /// Hidden anchor so `show_in_taskbar` can surface a taskbar button on Windows.
-    taskbar_window: Option<Window>,
 }
 
 struct TrayApp {
@@ -99,21 +97,24 @@ impl ApplicationHandler for TrayApp {
 }
 
 pub fn run_tray() -> anyhow::Result<()> {
-    apply_startup_registration(&AppSettings::load());
+    let settings = AppSettings::load();
+    apply_startup_registration(&settings);
 
     let idle_icon = load_icon("tray.ico")?;
     let streaming_icon = load_icon("tray-streaming.ico")?;
     let session = Arc::new(StreamSession::new());
-    let settings = AppSettings::load();
-
     let menu = build_menu(&settings, &[], "win2ap — starting…", session.is_active());
-    let tray = TrayIconBuilder::new()
+    let mut tray = TrayIconBuilder::new()
+        .with_id(TrayIconId::new("win2ap.main"))
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .with_tooltip(TOOLTIP_IDLE)
         .with_icon(idle_icon.clone())
         .build()
         .context("tray icon")?;
+    if settings.show_in_taskbar {
+        let _ = tray.set_visible(true);
+    }
 
     let mut state = TrayState {
         settings,
@@ -124,7 +125,6 @@ pub fn run_tray() -> anyhow::Result<()> {
         streaming_icon,
         tray: Some(tray),
         settings_process: None,
-        taskbar_window: None,
     };
 
   refresh_receivers(&mut state);
@@ -140,41 +140,13 @@ pub fn run_tray() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn taskbar_title(state: &TrayState) -> String {
-    if state.session.is_active() {
-        format!("win2ap — {}", truncate_tooltip(&state.status))
-    } else {
-        "win2ap".into()
-    }
-}
-
-#[cfg(windows)]
-fn ensure_taskbar_window(elwt: &ActiveEventLoop, state: &mut TrayState) {
-    if state.taskbar_window.is_some() {
+fn sync_tray_taskbar_visibility(state: &mut TrayState) {
+    if !state.settings.show_in_taskbar {
         return;
     }
-    let attrs = Window::default_attributes()
-        .with_title(taskbar_title(state))
-        .with_visible(false)
-        .with_drag_and_drop(false)
-        .with_skip_taskbar(!state.settings.show_in_taskbar);
-    match elwt.create_window(attrs) {
-        Ok(window) => state.taskbar_window = Some(window),
-        Err(e) => tracing::warn!("taskbar anchor window: {e}"),
+    if let Some(tray) = state.tray.as_mut() {
+        let _ = tray.set_visible(true);
     }
-}
-
-#[cfg(not(windows))]
-fn ensure_taskbar_window(_elwt: &ActiveEventLoop, _state: &mut TrayState) {}
-
-fn sync_taskbar_window(state: &mut TrayState) {
-    let Some(window) = state.taskbar_window.as_ref() else {
-        return;
-    };
-    let title = taskbar_title(state);
-    let _ = window.set_title(&title);
-    #[cfg(windows)]
-    window.set_skip_taskbar(!state.settings.show_in_taskbar);
 }
 
 fn poll_settings_process(state: &mut TrayState) {
@@ -186,7 +158,7 @@ fn poll_settings_process(state: &mut TrayState) {
             state.settings_process = None;
             state.settings = AppSettings::load();
             apply_startup_registration(&state.settings);
-            sync_taskbar_window(state);
+            sync_tray_taskbar_visibility(state);
             rebuild_tray_menu(state);
         }
         Ok(None) => {}
@@ -385,7 +357,8 @@ fn rebuild_tray_menu(state: &mut TrayState) {
     }
 }
 
-fn update_tray_icon(state: &TrayState) {
+fn update_tray_icon(state: &mut TrayState) {
+    sync_tray_taskbar_visibility(state);
     let Some(tray) = state.tray.as_ref() else {
         return;
     };

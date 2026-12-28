@@ -1,20 +1,26 @@
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+
+use super::native;
 
 pub fn prompt(receiver_name: &str) -> Option<String> {
     let (tx, rx) = mpsc::channel();
     let title = format!("Pair with {receiver_name}");
     let receiver_name = receiver_name.to_string();
+    let tx_shared = Arc::new(Mutex::new(Some(tx)));
+    let tx_creator = Arc::clone(&tx_shared);
     std::thread::spawn(move || {
-        let options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
+        let options = native::options(
+            egui::ViewportBuilder::default()
                 .with_always_on_top()
                 .with_inner_size([320.0, 140.0]),
-            ..Default::default()
-        };
-        let _ = eframe::run_native(
+        );
+        let tx_slot = tx_creator.clone();
+        let result = eframe::run_native(
             &title,
             options,
             Box::new(move |_cc| {
+                let tx = tx_slot.lock().unwrap().take().expect("pin channel");
                 Ok(Box::new(PinDialog {
                     receiver_name,
                     pin: String::new(),
@@ -22,6 +28,12 @@ pub fn prompt(receiver_name: &str) -> Option<String> {
                 }))
             }),
         );
+        if let Err(e) = result {
+            tracing::error!("PIN dialog failed: {e:?}");
+            if let Some(tx) = tx_shared.lock().unwrap().take() {
+                let _ = tx.send(None);
+            }
+        }
     });
     rx.recv().ok().flatten()
 }

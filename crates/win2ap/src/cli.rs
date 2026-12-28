@@ -12,6 +12,7 @@ pub fn run(args: &[String]) -> i32 {
     }
     match args[0].to_lowercase().as_str() {
         "tray" => {
+            crate::win32::app_id::set_app_user_model_id();
             if !crate::win32::single_instance::try_acquire() {
                 return 0;
             }
@@ -49,6 +50,10 @@ pub fn run(args: &[String]) -> i32 {
             rt.block_on(stream_cmd(&args[1..]))
         }
         "firewall" => firewall_cmd(args.get(1)),
+        "settings" => {
+            crate::win32::app_id::set_app_user_model_id();
+            crate::ui::settings::run_main(&args[1..])
+        }
         "help" | "-h" | "--help" => usage(),
         _ => {
             eprintln!("Unknown command: {}", args[0]);
@@ -292,6 +297,7 @@ Usage:
   win2ap stream <host> [--port N] [--pin CODE] [--name LABEL] [--delay-ms MS] [--quality PRESET]
   win2ap stream --pick         Discover, pick a receiver, then stream
   win2ap firewall <host>       Add inbound UDP firewall rule for receiver
+  win2ap settings              Open settings window (also launched from tray)
 
 Notes:
   • Install VB-Audio Virtual Cable for virtual-output mode (tray settings).

@@ -1,4 +1,6 @@
+use std::process::{Child, Command};
 use std::sync::mpsc;
+
 use win2ap_core::firewall::request_firewall_rule;
 use win2ap_core::list_render_devices;
 use win2ap_core::paths::AppPaths;
@@ -6,51 +8,92 @@ use win2ap_core::profile::StreamingProfileResolver;
 use win2ap_core::settings::AppSettings;
 use win2ap_core::VirtualOutput;
 
-pub fn open(
-    settings: &AppSettings,
+/// Runs the settings UI on this process's main thread (`win2ap settings` CLI).
+pub fn run_main(args: &[String]) -> i32 {
+    let mut streaming_active = false;
+    let mut firewall_host = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--streaming" => streaming_active = true,
+            "--firewall-host" if i + 1 < args.len() => {
+                i += 1;
+                firewall_host = Some(args[i].clone());
+            }
+            other => {
+                eprintln!("Unknown option: {other}");
+                return 1;
+            }
+        }
+        i += 1;
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let draft = AppSettings::load();
+    let options = super::native::options(
+        egui::ViewportBuilder::default()
+            .with_inner_size([440.0, 520.0])
+            .with_taskbar(true),
+    );
+
+    if let Err(e) = eframe::run_native(
+        "win2ap — Settings",
+        options,
+        Box::new(move |_ctx| {
+            Ok(Box::new(SettingsApp {
+                draft,
+                streaming_active,
+                firewall_host,
+                tx: Some(tx),
+                devices: None,
+                cable_ok: None,
+            }))
+        }),
+    ) {
+        eprintln!("settings window failed: {e:#}");
+        return 1;
+    }
+
+    match rx.recv() {
+        Ok(Some(saved)) => saved.save().map(|()| 0).unwrap_or(1),
+        Ok(None) | Err(_) => 0,
+    }
+}
+
+/// Opens settings in a new process so egui/winit own the main thread (tray keeps its loop).
+pub fn spawn_window(
     streaming_active: bool,
     firewall_host: Option<&str>,
-) -> Option<AppSettings> {
-    let (tx, rx) = mpsc::channel();
-    let draft = settings.clone();
-    let host = firewall_host.map(|s| s.to_string());
-    std::thread::spawn(move || {
-        let devices = list_render_devices().unwrap_or_default();
-        let cable_ok = VirtualOutput::find_virtual_cable().ok().flatten().is_some();
-        let options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_inner_size([440.0, 520.0])
-                .with_taskbar(true),
-            ..Default::default()
-        };
-        let result = eframe::run_native(
-            "win2ap — Settings",
-            options,
-            Box::new(move |_ctx| {
-                Ok(Box::new(SettingsApp {
-                    draft,
-                    streaming_active,
-                    firewall_host: host,
-                    tx: Some(tx),
-                    devices,
-                    cable_ok,
-                }))
-            }),
-        );
-        if let Err(e) = result {
-            tracing::error!("settings window failed: {e:?}");
-        }
-    });
-    rx.recv().ok().flatten()
+) -> Result<Child, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("settings");
+    if streaming_active {
+        cmd.arg("--streaming");
+    }
+    if let Some(host) = firewall_host {
+        cmd.arg("--firewall-host").arg(host);
+    }
+    cmd.spawn().map_err(|e| e.to_string())
 }
 
 struct SettingsApp {
     draft: AppSettings,
     streaming_active: bool,
     firewall_host: Option<String>,
-    devices: Vec<win2ap_core::RenderDevice>,
-    cable_ok: bool,
+    devices: Option<Vec<win2ap_core::RenderDevice>>,
+    cable_ok: Option<bool>,
     tx: Option<mpsc::Sender<Option<AppSettings>>>,
+}
+
+impl SettingsApp {
+    fn ensure_audio_lists(&mut self) {
+        if self.devices.is_some() {
+            return;
+        }
+        self.devices = Some(list_render_devices().unwrap_or_default());
+        self.cable_ok = Some(VirtualOutput::find_virtual_cable().ok().flatten().is_some());
+    }
 }
 
 impl SettingsApp {
@@ -72,6 +115,9 @@ impl Drop for SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ensure_audio_lists();
+        let cable_ok = self.cable_ok.unwrap_or(false);
+        let devices = self.devices.clone().unwrap_or_default();
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Streaming");
             ui.horizontal(|ui| {
@@ -113,7 +159,7 @@ impl eframe::App for SettingsApp {
                 "Direct loopback capture",
             );
             if self.draft.use_virtual_output {
-                if self.cable_ok {
+                if cable_ok {
                     ui.label("VB-Audio Virtual Cable detected.");
                 } else {
                     ui.colored_label(
@@ -133,7 +179,7 @@ impl eframe::App for SettingsApp {
                 {
                     self.draft.render_device_id = None;
                 }
-                for d in &self.devices {
+                for d in &devices {
                     let selected = self.draft.render_device_id.as_deref() == Some(d.id.as_str());
                     if ui.selectable_label(selected, &d.name).clicked() {
                         self.draft.render_device_id = Some(d.id.clone());
@@ -147,7 +193,16 @@ impl eframe::App for SettingsApp {
                 &mut self.draft.start_with_windows,
                 "Start win2ap with Windows",
             );
-            ui.checkbox(&mut self.draft.show_in_taskbar, "Show status in taskbar");
+            ui.checkbox(
+                &mut self.draft.show_in_taskbar,
+                "Keep notification icon visible on the taskbar (not only in ^ overflow)",
+            );
+            if self.draft.show_in_taskbar {
+                ui.label(
+                    "Also turn win2ap on under Settings → Personalization → Taskbar → \
+                     Other system tray icons. Use one copy of win2ap.exe (e.g. release\\).",
+                );
+            }
 
             ui.separator();
             ui.heading("Diagnostics");

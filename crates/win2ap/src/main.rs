@@ -19,6 +19,7 @@ fn main() {
         .init();
 
     if args.is_empty() {
+        win32::app_id::set_app_user_model_id();
         if !win32::single_instance::try_acquire() {
             win32::single_instance::notify_already_running();
             return;

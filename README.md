@@ -27,6 +27,8 @@ After upgrading from older C#/Node builds, **re-pair receivers once** (pairings 
 
 Double-click `target\release\win2ap.exe` for the tray app.
 
+**Left-click** the notification-area icon to start streaming (uses your last receiver, or the only device found). **Right-click** for **Stream to…**, **Stop streaming**, and **Settings…**.
+
 **Settings…** covers streaming quality, VB-Cable vs direct loopback, mute, **Start with Windows**, firewall help, and the log file.
 
 CLI:
