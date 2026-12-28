@@ -154,6 +154,17 @@ impl StabilityController {
     }
 
     pub const MAX_RECONNECT: u32 = 40;
+
+    /// Test-only helpers (compiled only for unit tests in this crate).
+    #[cfg(test)]
+    pub(crate) fn test_set_tier(&mut self, tier: u8) {
+        self.tier = tier;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_clear_stress(&mut self) {
+        self.stress.clear();
+    }
 }
 
 #[cfg(test)]
@@ -197,5 +208,101 @@ mod tests {
         let mut c = StabilityController::new(&profile);
         assert!(c.record_stress("disconnect").is_none());
         assert_eq!(c.tier(), 0);
+    }
+
+    #[test]
+    fn tier_two_after_three_reconnecting() {
+        let mut c = StabilityController::new(&balanced_profile());
+        for _ in 0..3 {
+            c.record_stress("reconnecting");
+        }
+        assert_eq!(c.tier(), 2);
+    }
+
+    #[test]
+    fn tier_two_after_two_tier_one_promotion_events() {
+        let mut c = StabilityController::new(&balanced_profile());
+        c.record_stress("disconnect");
+        assert_eq!(c.tier(), 1);
+        c.test_set_tier(0);
+        c.record_stress("disconnect");
+        assert_eq!(c.tier(), 1);
+        c.record_stress("pcm_backpressure");
+        assert_eq!(c.tier(), 2);
+    }
+
+    #[test]
+    fn evaluate_tier_down_when_stress_window_clear() {
+        let mut c = StabilityController::new(&balanced_profile());
+        c.test_set_tier(2);
+        c.test_clear_stress();
+        assert!(c.evaluate_tier_down().is_some());
+        assert_eq!(c.tier(), 1);
+        c.test_set_tier(1);
+        c.test_clear_stress();
+        assert!(c.evaluate_tier_down().is_some());
+        assert_eq!(c.tier(), 0);
+    }
+
+    #[test]
+    fn evaluate_tier_down_skips_while_recent_stress() {
+        let mut c = StabilityController::new(&balanced_profile());
+        c.record_stress("disconnect");
+        assert_eq!(c.tier(), 1);
+        assert!(c.evaluate_tier_down().is_none());
+        assert_eq!(c.tier(), 1);
+    }
+
+    #[test]
+    fn effective_latency_frames_by_tier() {
+        let mut c = StabilityController::new(&balanced_profile());
+        assert_eq!(c.effective_latency_frames(), 4410);
+        c.test_set_tier(1);
+        assert_eq!(c.effective_latency_frames(), 5513);
+        c.test_set_tier(2);
+        assert_eq!(c.effective_latency_frames(), 6615);
+    }
+
+    #[test]
+    fn prebuffer_frames_by_tier() {
+        let mut c = StabilityController::new(&balanced_profile());
+        assert_eq!(c.prebuffer_frames(), 2);
+        c.test_set_tier(1);
+        assert_eq!(c.prebuffer_frames(), 4);
+        c.test_set_tier(2);
+        assert_eq!(c.prebuffer_frames(), 6);
+    }
+
+    #[test]
+    fn reconnect_delay_ms_progression() {
+        let delays = |attempt: u32| {
+            let mut c = StabilityController::new(&balanced_profile());
+            c.reconnect_attempt = attempt;
+            c.reconnect_delay_ms()
+        };
+        assert_eq!(delays(0), 750);
+        assert_eq!(delays(1), 1500);
+        assert_eq!(delays(2), 3000);
+        assert_eq!(delays(3), 6000);
+        assert_eq!(delays(4), 8000);
+        assert_eq!(delays(10), 8000);
+    }
+
+    #[test]
+    fn adapt_disabled_keeps_base_latency_and_prebuffer() {
+        let mut profile = balanced_profile();
+        profile.stability_adapt = false;
+        let mut c = StabilityController::new(&profile);
+        c.test_set_tier(2);
+        assert_eq!(c.effective_latency_frames(), 4410);
+        assert_eq!(c.prebuffer_frames(), 2);
+        assert_eq!(c.stream_flush_ms(), 20);
+    }
+
+    #[test]
+    fn tier_two_increases_stream_flush_ms() {
+        let mut c = StabilityController::new(&balanced_profile());
+        c.test_set_tier(2);
+        assert_eq!(c.stream_flush_ms(), 30);
     }
 }
