@@ -2,13 +2,11 @@
 //!
 //! Usage:
 //!   cargo run -p ap2_spike -- <host> [--port 7000] [--pin 1234]
-//!
-//! For a full PCM stream test, use `win2ap stream <host>` after pairing here.
 
 use cidermill_airplay::client::PinKind;
-use cidermill_airplay::pairing::HapCredentials;
 use cidermill_airplay::{Auth, ControlChannel, OsRng};
 use win2ap_core::paths::AppPaths;
+use win2ap_core::{load_credentials, save_credentials};
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
@@ -34,12 +32,14 @@ fn main() -> anyhow::Result<()> {
         .connect()
         .map_err(|e| anyhow::anyhow!("connect: {e}"))?;
 
-    if let Some(creds) = load_pairing(&host, port) {
+    if let Some(creds) = load_credentials(&host, port) {
         channel.authenticate(Auth::Stored(&creds), &mut OsRng)?;
         println!("Using saved pairing.");
+        save_credentials(&host, port, &creds)?;
+        println!("Migrated pairing file to Rust storage format.");
     } else if let Some(code) = pin {
         let cred = channel.show_and_pair_hap(&code, &mut OsRng)?;
-        save_pairing(&host, port, &cred)?;
+        save_credentials(&host, port, &cred)?;
         println!("Paired with supplied PIN.");
     } else {
         channel.show_pin(PinKind::Hap)?;
@@ -47,7 +47,7 @@ fn main() -> anyhow::Result<()> {
         let mut buf = String::new();
         std::io::stdin().read_line(&mut buf)?;
         let cred = channel.pair_hap(buf.trim(), &mut OsRng)?;
-        save_pairing(&host, port, &cred)?;
+        save_credentials(&host, port, &cred)?;
         println!("Paired.");
     }
 
@@ -58,26 +58,5 @@ fn main() -> anyhow::Result<()> {
         AppPaths::pairing_file(&host, port).display()
     );
     println!("Next: cargo run -p win2ap -- stream {host} --port {port}");
-    Ok(())
-}
-
-fn load_pairing(host: &str, port: u16) -> Option<HapCredentials> {
-    let path = AppPaths::pairing_file(host, port);
-    let text = std::fs::read_to_string(path).ok()?;
-    #[derive(serde::Deserialize)]
-    struct Stored {
-        credentials: String,
-    }
-    let stored: Stored = serde_json::from_str(&text).ok()?;
-    HapCredentials::parse(&stored.credentials).ok()
-}
-
-fn save_pairing(host: &str, port: u16, cred: &HapCredentials) -> anyhow::Result<()> {
-    let path = AppPaths::pairing_file(host, port);
-    if let Some(p) = path.parent() {
-        std::fs::create_dir_all(p)?;
-    }
-    let j = serde_json::json!({ "credentials": cred.to_storage_string() });
-    std::fs::write(path, serde_json::to_string_pretty(&j)?)?;
     Ok(())
 }

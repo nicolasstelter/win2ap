@@ -5,7 +5,7 @@
 ## Reference environment (record in test notes)
 
 - Apple TV or HomePod (AirPlay 2), firmware noted
-- Windows PC running published `win2ap` + `win2ap-capture`
+- Windows PC running published `win2ap.exe` (single Rust binary; no Node / no capture helper)
 - Same Wi‑Fi AP and band for phone and PC; ~3 m from AP unless testing weak signal
 - iPhone on same LAN, native AirPlay (Music app or Control Center)
 

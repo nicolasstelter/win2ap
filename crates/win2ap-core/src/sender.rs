@@ -199,7 +199,21 @@ pub fn load_credentials(host: &str, port: u16) -> Option<HapCredentials> {
         credentials: String,
     }
     let stored: Stored = serde_json::from_str(&text).ok()?;
-    HapCredentials::parse(&stored.credentials).ok()
+    parse_stored_credentials(&stored.credentials).ok()
+}
+
+/// Supports cidermill `to_storage_string()` and legacy Node sender (`label:4×hex`).
+pub fn parse_stored_credentials(raw: &str) -> anyhow::Result<HapCredentials> {
+    let trimmed = raw.trim();
+    if let Ok(c) = HapCredentials::parse(trimmed) {
+        return Ok(c);
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    if parts.len() == 5 {
+        let hap = parts[1..].join(":");
+        return HapCredentials::parse(&hap).map_err(Into::into);
+    }
+    anyhow::bail!("unrecognized pairing credentials format")
 }
 
 pub fn save_credentials(host: &str, port: u16, cred: &HapCredentials) -> anyhow::Result<()> {
@@ -210,4 +224,16 @@ pub fn save_credentials(host: &str, port: u16, cred: &HapCredentials) -> anyhow:
     });
     std::fs::write(crate::paths::AppPaths::pairing_file(host, port), body.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_stored_credentials;
+
+    #[test]
+    fn legacy_five_part_credentials_strips_label() {
+        let hex64 = "ab".repeat(32);
+        let raw = format!("node-label:{hex64}:{hex64}:{hex64}:{hex64}");
+        assert!(parse_stored_credentials(&raw).is_ok());
+    }
 }

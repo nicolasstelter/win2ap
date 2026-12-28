@@ -10,6 +10,7 @@ pub mod settings;
 pub mod stability;
 
 pub use profile::{EffectiveStreamProfile, OverrideSource, StreamProfileOverrides};
+pub use sender::{load_credentials, parse_stored_credentials, save_credentials};
 pub use session::{StreamPhase, StreamSession};
 pub use audio::devices::list_render_devices;
 pub use audio::RenderDevice;

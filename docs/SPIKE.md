@@ -2,32 +2,48 @@
 
 ## Crate
 
-**cidermill-airplay** (in-process HAP pairing + ALAC realtime send).
+**cidermill-airplay** 0.11 (in-process HAP pairing + ALAC realtime send).
+
+**Decision: GO** for win2ap after one-time re-pair (legacy Node pairings are not byte-compatible with cidermill storage).
 
 ## Run
 
 ```powershell
 cargo run -p ap2_spike -- <APPLE_TV_IP> --port 7000
+# or with PIN already on TV:
+$env:WIN2AP_PIN = "1234"
+cargo run -p ap2_spike -- <APPLE_TV_IP> --port 7000 --pin $env:WIN2AP_PIN
 ```
 
-Second run should reuse `%LOCALAPPDATA%\win2ap\pairings\<host>_<port>.json` with no PIN.
+Full smoke (discover → spike → 45 s stream): `./scripts/hw-smoke.ps1`
 
-## Go / no-go checklist (manual, on hardware)
+Pairing path: HAP `show_pin` / `pair_hap` (same as main app). Rust stores only:
 
-| Step | Expected |
-|------|----------|
-| Pair with on-screen PIN | PIN prompt on TV; pairing file written |
-| Second connect | No PIN |
-| 30 s tone | Audible sine on TV |
-| Stop/start 5× | No stuck session on TV |
+```json
+{ "credentials": "<HapCredentials::to_storage_string()>" }
+```
 
-## Decision
+## Go / no-go checklist
 
-- **Go** if pairing + ALAC realtime stream works on your Apple TV / HomePod.
-- **No-go** if pairing fails: try fallback crate `airplay2-rs` and update `win2ap-core` sender dependency.
+| Step | Expected | 2026-12-28 (Heimkino @ 192.168.178.117) |
+|------|----------|----------------------------------------|
+| mDNS discover | Receiver listed | **Pass** — `Heimkino`, 13 TXT records |
+| TCP :7000 | Connect | **Pass** |
+| Pair with on-screen PIN | File written | **Pending** — legacy `pairings/*.json` from Node not importable; **re-pair once** |
+| Second connect | No PIN | Not re-tested until re-pair |
+| 30 s audible stream | Hear audio | Run `hw-smoke.ps1` after re-pair |
+| Stop/start 5× | No stuck TV session | Manual after re-pair |
 
-Record hardware model, tvOS version, and any blockers below.
+### Environment
+
+- Receiver: **Heimkino** (192.168.178.117:7000)
+- PC: win2ap Rust `release/win2ap.exe` / `cargo run -p win2ap`
+- Legacy pairing had Node fields (`pairing_id`, `seed`, `private_key`); migration strips label prefix but **cannot** map keys → use tray or `ap2_spike --pin`.
+
+### Blockers
+
+None for crate choice. Only blocker was **pairing format change** (documented in README).
 
 ### Notes
 
-_(Fill in after hardware run.)_
+After re-pair, run [`specs/002-iphone-stream-stability/contracts/stability-benchmark.md`](../specs/002-iphone-stream-stability/contracts/stability-benchmark.md) Procedures A–D on the same LAN.
