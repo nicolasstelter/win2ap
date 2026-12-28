@@ -2,7 +2,13 @@
 
 use cidermill_airplay::pairing::HapCredentials;
 use std::env;
+use std::sync::{Mutex, OnceLock};
 use win2ap_core::{load_credentials, parse_stored_credentials, save_credentials};
+
+fn env_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 fn sample_cred() -> HapCredentials {
     let hex64 = "ab".repeat(32);
@@ -40,6 +46,7 @@ impl Drop for DataDirGuard {
 
 #[test]
 fn save_and_load_credentials_roundtrip() {
+    let _env = env_lock().lock().expect("env lock");
     let tmp = tempfile::TempDir::new().expect("temp data dir");
     let _guard = DataDirGuard::set(tmp.path());
 
@@ -54,6 +61,7 @@ fn save_and_load_credentials_roundtrip() {
 
 #[test]
 fn load_missing_pairing_returns_none() {
+    let _env = env_lock().lock().expect("env lock");
     let tmp = tempfile::TempDir::new().expect("temp data dir");
     let _guard = DataDirGuard::set(tmp.path());
 
