@@ -1,4 +1,5 @@
 pub mod capture;
+pub mod resample;
 pub mod default_device;
 pub mod devices;
 pub mod mute;

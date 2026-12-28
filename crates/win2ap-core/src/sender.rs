@@ -84,6 +84,11 @@ impl AirPlaySender {
         let mut stash: Vec<i16> = Vec::new();
         let mut audio_started = false;
         let mut ready_streaming = false;
+        let mut last_backpressure_log = Instant::now();
+        let max_stash_samples = {
+            let frames = stability.effective_latency_frames().max(8) as usize + 12;
+            frames * PCM_FRAME_SAMPLES
+        };
 
         while !stop.load(Ordering::SeqCst) {
             let now = clock.elapsed();
@@ -137,11 +142,19 @@ impl AirPlaySender {
                     }
                     let stash_frames = stash.len() / PCM_FRAME_SAMPLES;
                     let pressure_threshold = stability.prebuffer_frames() + 4;
-                    if audio_started && stash_frames > pressure_threshold as usize {
+                    if stash.len() > max_stash_samples {
+                        let drop = stash.len() - max_stash_samples;
+                        stash.drain(0..drop);
+                    }
+                    if audio_started
+                        && stash_frames > pressure_threshold as usize
+                        && last_backpressure_log.elapsed() > Duration::from_secs(2)
+                    {
                         on_log(&HealthEpisode::PcmBackpressure.format_line(&format!(
-                            "stash holds {stash_frames} frames"
+                            "stash holds {stash_frames} frames (trimmed to cap)"
                         )));
                         let _ = stability.record_stress("pcm_backpressure");
+                        last_backpressure_log = Instant::now();
                     }
 
                     let Some((sender, _started)) = streaming.as_mut() else {
@@ -160,6 +173,7 @@ impl AirPlaySender {
                                 std::thread::sleep(Duration::from_millis(2));
                                 continue;
                             }
+                            sender.skip_to_backlog(sender.next_packet_due(), now);
                             let need = format.frames_per_packet as usize * format.channels as usize;
                             if stash.len() < need {
                                 continue;
