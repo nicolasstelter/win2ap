@@ -709,4 +709,24 @@ mod tests {
         let short = "aa:bb:cc:dd";
         assert!(parse_stored_credentials(short).is_err());
     }
+
+    #[test]
+    fn trim_surrounding_whitespace() {
+        let hex64 = "cd".repeat(32);
+        let raw = format!("  {hex64}:{hex64}:{hex64}:{hex64}  ");
+        assert!(parse_stored_credentials(&raw).is_ok());
+    }
+
+    #[test]
+    fn garbage_credentials_err() {
+        assert!(parse_stored_credentials("not-valid").is_err());
+        assert!(parse_stored_credentials("").is_err());
+    }
+
+    #[test]
+    fn four_part_hap_only() {
+        let hex64 = "ee".repeat(32);
+        let raw = format!("{hex64}:{hex64}:{hex64}:{hex64}");
+        assert!(parse_stored_credentials(&raw).is_ok());
+    }
 }
