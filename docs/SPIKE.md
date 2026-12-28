@@ -30,7 +30,8 @@ Pairing path: HAP `show_pin` / `pair_hap` (same as main app). Rust stores only:
 | mDNS discover | Receiver listed | **Pass** — `Heimkino`, 13 TXT records |
 | TCP :7000 | Connect | **Pass** |
 | Pair with on-screen PIN | File written | **Pending** — legacy `pairings/*.json` from Node not importable; **re-pair once** |
-| Second connect | No PIN | Not re-tested until re-pair |
+| Second connect | No PIN | **Pass** (2026-12-28 after pair-verify fix) |
+| Media session SETUP | 2xx | **Pass** after `authenticate(Stored)` post-PIN |
 | 30 s audible stream | Hear audio | Run `hw-smoke.ps1` after re-pair |
 | Stop/start 5× | No stuck TV session | Manual after re-pair |
 
