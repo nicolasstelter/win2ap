@@ -26,7 +26,7 @@ pub fn isolated_temp_dir() -> TempDir {
 
 /// Writes `contents` into `dir` / `name` and returns the file path.
 pub fn write_temp_file(dir: &Path, name: &str, contents: &str) -> std::path::PathBuf {
-    let path = dir.path().join(name);
+    let path = dir.join(name);
     std::fs::write(&path, contents).expect("write temp file");
     path
 }
