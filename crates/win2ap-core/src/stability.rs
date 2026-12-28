@@ -141,6 +141,13 @@ impl StabilityController {
         self.reconnect_attempt = 0;
     }
 
+    pub fn set_adapt_enabled(&mut self, enabled: bool) {
+        self.adapt = enabled;
+        if !enabled {
+            self.tier = 0;
+        }
+    }
+
     pub const MAX_RECONNECT: u32 = 40;
 }
 

@@ -3,7 +3,13 @@ use std::path::PathBuf;
 pub struct AppPaths;
 
 impl AppPaths {
+    /// When `WIN2AP_DATA_DIR` is set, use that directory instead of `%LOCALAPPDATA%/win2ap`.
     pub fn data_dir() -> PathBuf {
+        if let Ok(override_dir) = std::env::var("WIN2AP_DATA_DIR") {
+            if !override_dir.is_empty() {
+                return PathBuf::from(override_dir);
+            }
+        }
         dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("win2ap")

@@ -18,8 +18,11 @@ use winit::window::WindowId;
 #[cfg(windows)]
 use winit::platform::windows::{EventLoopBuilderExtWindows, WindowAttributesExtWindows, WindowExtWindows};
 use winit::window::Window;
+use win2ap_core::health::tray_message_for_health;
 use win2ap_core::RaopReceiver;
-use win2ap_core::session::{discover_receivers, StreamPhase, StreamSession};
+use win2ap_core::session::{
+    discover_receivers, test_connection_timeout, StreamPhase, StreamSession,
+};
 use win2ap_core::settings::AppSettings;
 
 use crate::ui;
@@ -295,13 +298,21 @@ fn quick_start_stream(state: &mut TrayState) {
     }
 
     if state.status.starts_with("Scanning") {
-        state.status = "Scanning for receivers… — try again in a moment".into();
-        rebuild_tray_menu(state);
-        balloon(
-            "win2ap",
-            "Still scanning for AirPlay receivers. Try left-click again in a moment.",
-        );
-        return;
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(400));
+            if !state.status.starts_with("Scanning") {
+                break;
+            }
+        }
+        if state.status.starts_with("Scanning") {
+            state.status = "Scanning for receivers… — try again in a moment".into();
+            rebuild_tray_menu(state);
+            balloon(
+                "win2ap",
+                "Still scanning for AirPlay receivers. Try left-click again in a moment.",
+            );
+            return;
+        }
     }
 
     if let (Some(host), port) = (
@@ -314,6 +325,20 @@ fn quick_start_stream(state: &mut TrayState) {
             .find(|r| r.host == host && r.port == port)
         {
             start_stream(state, r.host.clone(), r.port, r.name.clone());
+            return;
+        }
+        if let Ok(true) =
+            test_connection_timeout(host, port, Duration::from_secs(3))
+        {
+            let name = state
+                .settings
+                .last_receiver_name
+                .clone()
+                .unwrap_or_else(|| host.to_string());
+            tracing::info!(
+                "Quick-start: receiver not in mDNS scan, connecting to saved address {host}:{port}"
+            );
+            start_stream(state, host.to_string(), port, name);
             return;
         }
     }
@@ -358,6 +383,7 @@ fn start_stream(state: &mut TrayState, host: String, port: u16, name: String) {
 
     let name_pin = name.clone();
     let log_session = Arc::clone(&session);
+    let discovery_hint = state.receivers.clone();
     std::thread::spawn(move || {
         let sub = log_session.subscribe_logs();
         std::thread::spawn(move || {
@@ -369,6 +395,7 @@ fn start_stream(state: &mut TrayState, host: String, port: u16, name: String) {
                 }
             }
         });
+        let hint = discovery_hint.as_slice();
         let result = session.start(
             host,
             port,
@@ -379,6 +406,7 @@ fn start_stream(state: &mut TrayState, host: String, port: u16, name: String) {
             settings.render_device_id.clone(),
             &settings,
             None,
+            Some(hint),
         );
         if let Err(e) = result {
             let _ = session.stop();
@@ -576,6 +604,9 @@ fn wire_log_watch(session: Arc<StreamSession>) {
             }
             if matches!(phase, StreamPhase::Error | StreamPhase::Idle) {
                 was_streaming = false;
+            }
+            if let Some(msg) = tray_message_for_health(&line) {
+                balloon("win2ap", &msg);
             }
             if line.contains("Error:") || phase == StreamPhase::Error {
                 balloon(

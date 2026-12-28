@@ -101,6 +101,7 @@ async fn stream_with_args(args: &[String]) -> i32 {
         None,
         &settings,
         opts.overrides,
+        None,
     ) {
         eprintln!("{e:#}");
         return 1;
@@ -162,7 +163,7 @@ struct StreamOpts {
     overrides: Option<StreamProfileOverrides>,
 }
 
-fn parse_stream_args(args: &[String]) -> Option<StreamOpts> {
+pub(crate) fn parse_stream_args(args: &[String]) -> Option<StreamOpts> {
     let mut opts = StreamOpts {
         host: None,
         port: 7000,

@@ -10,6 +10,8 @@ use win2ap_core::VirtualOutput;
 
 /// Runs the settings UI on this process's main thread (`win2ap settings` CLI).
 pub fn run_main(args: &[String]) -> i32 {
+    crate::win32::app_id::set_app_user_model_id();
+
     let mut streaming_active = false;
     let mut firewall_host = None;
     let mut i = 0;
@@ -39,7 +41,9 @@ pub fn run_main(args: &[String]) -> i32 {
     if let Err(e) = eframe::run_native(
         "win2ap — Settings",
         options,
-        Box::new(move |_ctx| {
+        Box::new(move |cc| {
+            #[cfg(windows)]
+            crate::win32::window_icon::apply_to_creation_context(cc);
             let tray = crate::win32::tray_icon_settings::read_visibility();
             Ok(Box::new(SettingsApp {
                 draft,
@@ -51,6 +55,7 @@ pub fn run_main(args: &[String]) -> i32 {
                 tray_icon_registered: tray.registered,
                 tray_icon_promoted: tray.promoted,
                 tray_icon_message: None,
+                taskbar_icon_applied: false,
             }))
         }),
     ) {
@@ -91,6 +96,7 @@ struct SettingsApp {
     tray_icon_registered: bool,
     tray_icon_promoted: bool,
     tray_icon_message: Option<String>,
+    taskbar_icon_applied: bool,
 }
 
 impl SettingsApp {
@@ -141,7 +147,12 @@ impl Drop for SettingsApp {
 }
 
 impl eframe::App for SettingsApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if !self.taskbar_icon_applied {
+            self.taskbar_icon_applied = crate::win32::window_icon::apply_to_eframe_frame(frame);
+        }
+
         self.ensure_audio_lists();
         let cable_ok = self.cable_ok.unwrap_or(false);
         let devices = self.devices.clone().unwrap_or_default();

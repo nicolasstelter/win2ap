@@ -26,7 +26,7 @@ pub struct LoopbackCapture {
 
 impl LoopbackCapture {
     pub fn start(render_device_id: Option<&str>) -> anyhow::Result<Self> {
-        let (tx, rx) = crossbeam_channel::bounded(128);
+        let (tx, rx) = crossbeam_channel::bounded(256);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
         let id = render_device_id.map(|s| s.to_string());
@@ -125,7 +125,7 @@ fn capture_loop(tx: Sender<FramePcm>, device_id: Option<&str>, stop: Arc<AtomicB
     Ok(())
 }
 
-fn decode_stereo_frame(raw: &[u8], channels: usize, sample_type: &SampleType) -> Option<(f32, f32)> {
+pub(crate) fn decode_stereo_frame(raw: &[u8], channels: usize, sample_type: &SampleType) -> Option<(f32, f32)> {
     let mut samples = Vec::with_capacity(channels);
     match sample_type {
         SampleType::Float => {

@@ -3,7 +3,7 @@ use crate::audio::{
 };
 use crate::audio::mute::LocalMute;
 use crate::discovery::{self, RaopReceiver};
-use crate::health::HealthCounters;
+use crate::health::{HealthCounters, HealthEpisode};
 use crate::paths::AppPaths;
 use crate::profile::{EffectiveStreamProfile, StreamProfileOverrides, StreamingProfileResolver};
 use crate::sender::{load_credentials, AirPlaySender, SenderConfig};
@@ -13,7 +13,7 @@ use crossbeam_channel::{bounded, Receiver, Sender};
 use parking_lot::Mutex;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -44,6 +44,10 @@ struct SessionInner {
     session_id: Mutex<Option<String>>,
     mute: Mutex<Option<LocalMute>>,
     log_subs: Mutex<Vec<Sender<String>>>,
+    /// Set when the sender will retry; cleared when `READY` logs after a reconnect.
+    reconnect_recover_pending: AtomicBool,
+    /// Active AirPlay worker generations; worker clears on exit if still current.
+    worker_generation: AtomicU32,
 }
 
 impl StreamSession {
@@ -62,6 +66,8 @@ impl StreamSession {
                 session_id: Mutex::new(None),
                 mute: Mutex::new(None),
                 log_subs: Mutex::new(Vec::new()),
+                reconnect_recover_pending: AtomicBool::new(false),
+                worker_generation: AtomicU32::new(0),
             }),
         }
     }
@@ -80,13 +86,32 @@ impl StreamSession {
         rx
     }
 
-    fn emit_log(&self, line: &str) {
+    fn push_log_line(&self, line: &str) {
         log_to_file(line);
         if line.starts_with("[health]") {
             self.inner.health.lock().record_line(line);
         }
         for s in self.inner.log_subs.lock().iter() {
             let _ = s.try_send(line.to_string());
+        }
+    }
+
+    fn emit_log(&self, line: &str) {
+        self.push_log_line(line);
+        if line == "READY" || line.contains("Connected — streaming") {
+            *self.inner.phase.lock() = StreamPhase::Streaming;
+            if self
+                .inner
+                .reconnect_recover_pending
+                .swap(false, Ordering::SeqCst)
+            {
+                self.push_log_line(
+                    &HealthEpisode::Recovered.format_line("airplay_reconnect"),
+                );
+            }
+        }
+        if line.contains("episode=disconnect") || line.contains("episode=reconnecting") {
+            *self.inner.phase.lock() = StreamPhase::Pairing;
         }
     }
 
@@ -101,6 +126,7 @@ impl StreamSession {
         render_device_id: Option<String>,
         settings: &AppSettings,
         overrides: Option<StreamProfileOverrides>,
+        discovery_hint: Option<&[RaopReceiver]>,
     ) -> anyhow::Result<()> {
         if self.is_active() {
             anyhow::bail!("Already streaming.");
@@ -117,11 +143,7 @@ impl StreamSession {
         self.emit_log(&format!("--- session start id={sid} ---"));
         self.emit_log(&profile.summary_line());
 
-        let txt = tokio::runtime::Runtime::new()?
-            .block_on(discovery::discover(Duration::from_secs(4)))?;
-        if discovery::txt_for_host(&txt, &host, port).is_empty() {
-            self.emit_log("Warning: no mDNS TXT records — discovery may have failed.");
-        }
+        warn_if_missing_txt(&host, port, discovery_hint, |m| self.emit_log(m));
 
         let capture_id = resolve_capture_id(
             use_virtual_output,
@@ -155,8 +177,7 @@ impl StreamSession {
             self.emit_log("Using saved pairing.");
         }
 
-        *self.inner.phase.lock() = StreamPhase::Streaming;
-        self.emit_log("Streaming PC audio to Apple TV.");
+        self.emit_log("Opening AirPlay session…");
 
         let inner = Arc::clone(&self.inner);
         let log_session = self.clone();
@@ -166,13 +187,17 @@ impl StreamSession {
         let stop_flag = Arc::clone(&inner.stop);
         inner.stop.store(false, Ordering::SeqCst);
 
+        let worker_gen = inner.worker_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let handle = std::thread::spawn(move || {
-            let mut stability = StabilityController::new(&profile_c);
+            let stability = Arc::new(Mutex::new(StabilityController::new(&profile_c)));
             let mut creds = creds;
             loop {
                 if stop_flag.load(Ordering::SeqCst) {
                     break;
                 }
+                let stability_cb = Arc::clone(&stability);
+                let log_session_cb = log_session.clone();
+                let inner_cb = Arc::clone(&inner);
                 let result = AirPlaySender::run(
                     SenderConfig {
                         host: &host_c,
@@ -185,9 +210,15 @@ impl StreamSession {
                     &pcm_rx,
                     &pin_rx,
                     Arc::clone(&stop_flag),
-                    {
-                        let log_session = log_session.clone();
-                        move |line| log_session.emit_log(line)
+                    move |line| {
+                        if line == "READY"
+                            && inner_cb
+                                .reconnect_recover_pending
+                                .load(Ordering::SeqCst)
+                        {
+                            stability_cb.lock().reset_reconnect();
+                        }
+                        log_session_cb.emit_log(line);
                     },
                 );
                 match result {
@@ -196,21 +227,34 @@ impl StreamSession {
                         if stop_flag.load(Ordering::SeqCst) {
                             break;
                         }
-                        let attempt = stability.next_reconnect_attempt();
+                        inner
+                            .reconnect_recover_pending
+                            .store(true, Ordering::SeqCst);
+                        let attempt = stability.lock().next_reconnect_attempt();
                         if attempt > StabilityController::MAX_RECONNECT {
+                            log_err.emit_log(
+                                &HealthEpisode::GiveUp.format_line(&format!("{e:#}")),
+                            );
                             log_err.emit_log(&format!("Error: {e:#} (gave up reconnecting)"));
                             *inner.phase.lock() = StreamPhase::Error;
                             break;
                         }
                         creds = load_credentials(&host_c, port).or(creds);
-                        let delay = stability.reconnect_delay_ms();
+                        let delay = stability.lock().reconnect_delay_ms();
                         log_err.emit_log(&format!(
-                            "[health] episode=reconnect attempt={attempt} in {delay}ms ({e:#})"
+                            "[health] episode=reconnecting attempt={attempt} in {delay}ms ({e:#})"
                         ));
-                        let _ = stability.record_stress("reconnecting");
+                        let _ = stability.lock().record_stress("reconnecting");
                         std::thread::sleep(Duration::from_millis(delay));
                     }
                 }
+            }
+            if inner.worker_generation.load(Ordering::SeqCst) == worker_gen
+                && !stop_flag.load(Ordering::SeqCst)
+                && *inner.phase.lock() != StreamPhase::Error
+            {
+                *inner.phase.lock() = StreamPhase::Error;
+                log_err.emit_log("Error: stream worker stopped unexpectedly.");
             }
         });
         *self.inner.worker.lock() = Some(handle);
@@ -231,6 +275,7 @@ impl StreamSession {
         }
         *self.inner.phase.lock() = StreamPhase::Stopping;
         self.write_session_summary();
+        self.inner.worker_generation.fetch_add(1, Ordering::SeqCst);
         self.inner.stop.store(true, Ordering::SeqCst);
         if let Some(h) = self.inner.worker.lock().take() {
             let _ = h.join();
@@ -337,7 +382,7 @@ pub fn log_to_file(line: &str) {
     }
 }
 
-fn chrono_lite_timestamp() -> String {
+pub(crate) fn chrono_lite_timestamp() -> String {
     use std::time::SystemTime;
     let dur = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -354,7 +399,30 @@ pub async fn discover_receivers() -> anyhow::Result<Vec<RaopReceiver>> {
 }
 
 pub fn test_connection(host: &str, port: u16) -> anyhow::Result<bool> {
+    test_connection_timeout(host, port, Duration::from_secs(5))
+}
+
+pub fn test_connection_timeout(host: &str, port: u16, timeout: Duration) -> anyhow::Result<bool> {
     use std::net::TcpStream;
     let addr: std::net::SocketAddr = format!("{host}:{port}").parse()?;
-    Ok(TcpStream::connect_timeout(&addr, Duration::from_secs(5)).is_ok())
+    Ok(TcpStream::connect_timeout(&addr, timeout).is_ok())
+}
+
+fn warn_if_missing_txt(
+    host: &str,
+    port: u16,
+    hint: Option<&[RaopReceiver]>,
+    mut log: impl FnMut(&str),
+) {
+    if !discovery::txt_for_host(hint.unwrap_or(&[]), host, port).is_empty() {
+        return;
+    }
+    if let Ok(rt) = tokio::runtime::Runtime::new() {
+        if let Ok(found) = rt.block_on(discovery::discover(Duration::from_millis(500))) {
+            if !discovery::txt_for_host(&found, host, port).is_empty() {
+                return;
+            }
+        }
+    }
+    log("Warning: no mDNS TXT records — discovery may have failed.");
 }
