@@ -43,12 +43,13 @@ impl EffectiveStreamProfile {
         if self.quality_preset == "fidelity" {
             self.prebuffer_frames
         } else {
-            1
+            2
         }
     }
 
     pub fn uses_stream_warmup(&self) -> bool {
-        self.quality_preset != "fidelity"
+        // Warmup caused audible clock/level artifacts on some setups; use full prebuffer first.
+        false
     }
 
     pub fn summary_line(&self) -> String {
@@ -152,7 +153,7 @@ impl StreamingProfileResolver {
                 (6, rtp)
             }
             _ => (
-                6,
+                7,
                 (ms_packets + 80)
                     .max(120)
                     .max(ms_packets)
@@ -181,7 +182,7 @@ mod tests {
         let p = StreamingProfileResolver::resolve(&s, None);
         assert_eq!(p.playback_delay_ms, 80);
         assert_eq!(p.latency_frames, 4410);
-        assert_eq!(p.prebuffer_frames, 6);
+        assert_eq!(p.prebuffer_frames, 7);
         assert!(p.rtp_buffer_packets >= 120);
         assert!(p.stability_adapt);
     }

@@ -86,7 +86,12 @@ impl StabilityController {
         let pressure = self
             .stress
             .iter()
-            .filter(|e| e.1 == "rtp_backpressure" || e.1 == "pcm_backpressure")
+            .filter(|e| {
+                matches!(
+                    e.1,
+                    "rtp_backpressure" | "pcm_backpressure" | "pcm_underrun" | "pcm_drop"
+                )
+            })
             .count();
         let disconnects = self.stress.iter().filter(|e| e.1 == "disconnect").count();
         let reconnects = self.stress.iter().filter(|e| e.1 == "reconnecting").count();

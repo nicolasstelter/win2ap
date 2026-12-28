@@ -1,6 +1,10 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthEpisode {
     PcmBackpressure,
+    PcmUnderrun,
+    PcmDrop,
+    CaptureStarvation,
+    StashBacklog,
     RtpBackpressure,
     Recovered,
     Disconnect,
@@ -16,6 +20,10 @@ impl HealthEpisode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::PcmBackpressure => "pcm_backpressure",
+            Self::PcmUnderrun => "pcm_underrun",
+            Self::PcmDrop => "pcm_drop",
+            Self::CaptureStarvation => "capture_starvation",
+            Self::StashBacklog => "stash_backlog",
             Self::RtpBackpressure => "rtp_backpressure",
             Self::Recovered => "recovered",
             Self::Disconnect => "disconnect",
@@ -35,9 +43,14 @@ impl HealthEpisode {
 
 pub struct HealthCounters {
     pub pcm: u32,
+    pub pcm_underrun: u32,
+    pub pcm_drop: u32,
+    pub capture_starvation: u32,
+    pub stash_backlog: u32,
     pub rtp: u32,
     pub recovered: u32,
     pub disconnect: u32,
+    pub stability_tier: u32,
     pub tv_pause: u32,
 }
 
@@ -45,9 +58,14 @@ impl Default for HealthCounters {
     fn default() -> Self {
         Self {
             pcm: 0,
+            pcm_underrun: 0,
+            pcm_drop: 0,
+            capture_starvation: 0,
+            stash_backlog: 0,
             rtp: 0,
             recovered: 0,
             disconnect: 0,
+            stability_tier: 0,
             tv_pause: 0,
         }
     }
@@ -60,12 +78,22 @@ impl HealthCounters {
         }
         if line.contains("episode=pcm_backpressure") {
             self.pcm += 1;
+        } else if line.contains("episode=pcm_underrun") {
+            self.pcm_underrun += 1;
+        } else if line.contains("episode=pcm_drop") {
+            self.pcm_drop += 1;
+        } else if line.contains("episode=capture_starvation") {
+            self.capture_starvation += 1;
+        } else if line.contains("episode=stash_backlog") {
+            self.stash_backlog += 1;
         } else if line.contains("episode=rtp_backpressure") {
             self.rtp += 1;
         } else if line.contains("episode=recovered") {
             self.recovered += 1;
         } else if line.contains("episode=disconnect") {
             self.disconnect += 1;
+        } else if line.contains("episode=stability_tier") {
+            self.stability_tier += 1;
         } else if line.contains("episode=tv_pause") {
             self.tv_pause += 1;
         }
@@ -73,9 +101,30 @@ impl HealthCounters {
 
     pub fn summary_suffix(&self, profile: &str) -> String {
         format!(
-            "session summary: duration={{duration}}s health_pcm={} health_rtp={} health_recovered={} health_disconnect={} health_tv_pause={} {}",
-            self.pcm, self.rtp, self.recovered, self.disconnect, self.tv_pause, profile
+            "session summary: duration={{duration}}s health_pcm={} health_pcm_underrun={} health_pcm_drop={} health_capture_starvation={} health_stash_backlog={} health_rtp={} health_recovered={} health_disconnect={} health_stability_tier={} health_tv_pause={} {}",
+            self.pcm,
+            self.pcm_underrun,
+            self.pcm_drop,
+            self.capture_starvation,
+            self.stash_backlog,
+            self.rtp,
+            self.recovered,
+            self.disconnect,
+            self.stability_tier,
+            self.tv_pause,
+            profile
         )
+    }
+}
+
+/// Record adaptive stress and emit a `stability_tier` line when tier changes.
+pub fn record_stress_logged(
+    stability: &mut crate::stability::StabilityController,
+    kind: &'static str,
+    on_log: &mut impl FnMut(&str),
+) {
+    if let Some(line) = stability.record_stress(kind) {
+        on_log(&line);
     }
 }
 

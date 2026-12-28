@@ -12,7 +12,7 @@ Health lines are written to **stream.log** (and forwarded to the tray when appli
 [health] episode=<kind> detail=<free-text>
 ```
 
-- `kind` is one of: `pcm_backpressure`, `rtp_backpressure`, `recovered`, `disconnect`, `reconnecting`, `give_up`, `stability_tier`, `rtsp_retry`, `tv_pause`, `tv_play`
+- `kind` is one of: `pcm_backpressure`, `pcm_underrun`, `pcm_drop`, `capture_starvation`, `stash_backlog`, `rtp_backpressure`, `recovered`, `disconnect`, `reconnecting`, `give_up`, `stability_tier`, `rtsp_retry`, `tv_pause`, `tv_play`, `stream_pulse` (diagnostic)
 - `detail` MUST be plain ASCII; no JSON blobs required
 - Log lines MAY be prefixed with `[HH:mm:ss]` timestamps
 
@@ -21,7 +21,12 @@ Health lines are written to **stream.log** (and forwarded to the tray when appli
 | kind | When |
 |------|------|
 | `pcm_backpressure` | Internal PCM stash exceeds prebuffer + 4 frames while streaming |
+| `pcm_underrun` | RTP packet due but stash samples insufficient (likely audible glitch) |
+| `pcm_drop` | Stash trimmed to cap (oldest samples dropped) |
+| `capture_starvation` | Capture queue full or sender idle with stash below target |
+| `stash_backlog` | Stash well above playout target (latency building; may sound late/skippy) |
 | `rtp_backpressure` | AirPlay audio write blocks or queue is full |
+| `stream_pulse` | Periodic snapshot when underruns or low stash in last 30s (`detail=stash_frames=…`) |
 | `recovered` | After backpressure, stash falls below threshold; or reconnect / TV auto-resume (see detail) |
 | `disconnect` | Device error / disconnected status from sender |
 | `reconnecting` | Session scheduling reconnect after control link loss |

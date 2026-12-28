@@ -1,9 +1,10 @@
+use crate::health::HealthEpisode;
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wasapi::*;
 
 use super::resample::CapturePcmPipeline;
@@ -25,14 +26,17 @@ pub struct LoopbackCapture {
 }
 
 impl LoopbackCapture {
-    pub fn start(render_device_id: Option<&str>) -> anyhow::Result<Self> {
+    pub fn start(
+        render_device_id: Option<&str>,
+        health_tx: Option<Sender<String>>,
+    ) -> anyhow::Result<Self> {
         let (tx, rx) = crossbeam_channel::bounded(256);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
         let id = render_device_id.map(|s| s.to_string());
 
         let handle = thread::spawn(move || {
-            if let Err(e) = capture_loop(tx, id.as_deref(), stop_flag) {
+            if let Err(e) = capture_loop(tx, id.as_deref(), stop_flag, health_tx) {
                 tracing::error!("capture loop ended: {e:#}");
             }
         });
@@ -64,7 +68,12 @@ impl Drop for LoopbackCapture {
     }
 }
 
-fn capture_loop(tx: Sender<FramePcm>, device_id: Option<&str>, stop: Arc<AtomicBool>) -> anyhow::Result<()> {
+fn capture_loop(
+    tx: Sender<FramePcm>,
+    device_id: Option<&str>,
+    stop: Arc<AtomicBool>,
+    health_tx: Option<Sender<String>>,
+) -> anyhow::Result<()> {
     let _ = initialize_mta();
     let device = match device_id {
         Some(id) => super::devices::device_by_id(id)?,
@@ -95,6 +104,12 @@ fn capture_loop(tx: Sender<FramePcm>, device_id: Option<&str>, stop: Arc<AtomicB
 
     let mut queue: VecDeque<u8> = VecDeque::new();
     let mut pipeline = CapturePcmPipeline::new(input_rate)?;
+    let mut last_queue_full_log = Instant::now() - Duration::from_secs(60);
+    let mut dropped_frames: u64 = 0;
+    // Keep PCM cadence when WASAPI loopback goes quiet (empty buffers during silence).
+    let frame_period =
+        Duration::from_micros((352_u64 * 1_000_000).saturating_div(SAMPLE_RATE as u64).max(1));
+    let mut last_frame_sent = Instant::now();
 
     while !stop.load(Ordering::SeqCst) {
         let _ = capture_client.read_from_device_to_deque(&mut queue);
@@ -108,13 +123,34 @@ fn capture_loop(tx: Sender<FramePcm>, device_id: Option<&str>, stop: Arc<AtomicB
             }
             for frame in pipeline.drain_frames() {
                 match tx.try_send(frame) {
-                    Ok(()) => {}
-                    Err(crossbeam_channel::TrySendError::Full(_)) => break,
+                    Ok(()) => {
+                        last_frame_sent = Instant::now();
+                    }
+                    Err(crossbeam_channel::TrySendError::Full(_)) => {
+                        dropped_frames += 1;
+                        if last_queue_full_log.elapsed() > Duration::from_secs(2) {
+                            last_queue_full_log = Instant::now();
+                            if let Some(ref health) = health_tx {
+                                let _ = health.try_send(HealthEpisode::CaptureStarvation.format_line(
+                                    &format!(
+                                        "pcm capture queue full (dropped_frames_total={dropped_frames})"
+                                    ),
+                                ));
+                            }
+                        }
+                        break;
+                    }
                     Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
                         audio_client.stop_stream()?;
                         return Ok(());
                     }
                 }
+            }
+        }
+        if last_frame_sent.elapsed() > frame_period.saturating_mul(2) {
+            let silence = [0i16; PCM_FRAME_SAMPLES];
+            if tx.try_send(silence).is_ok() {
+                last_frame_sent = Instant::now();
             }
         }
         if h_event.wait_for_event(50).is_err() && queue.is_empty() {

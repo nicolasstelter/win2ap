@@ -158,7 +158,9 @@ impl StreamSession {
             let _ = pin_tx.send(p);
         }
 
-        let mut capture = LoopbackCapture::start(capture_id.as_deref())?;
+        let (capture_health_tx, capture_health_rx) = bounded::<String>(64);
+        let mut capture =
+            LoopbackCapture::start(capture_id.as_deref(), Some(capture_health_tx))?;
         let pcm_rx = capture.take_receiver();
         *self.inner.capture.lock() = Some(capture);
 
@@ -198,6 +200,9 @@ impl StreamSession {
                 let stability_cb = Arc::clone(&stability);
                 let log_session_cb = log_session.clone();
                 let inner_cb = Arc::clone(&inner);
+                let after_reconnect = inner
+                    .reconnect_recover_pending
+                    .load(Ordering::SeqCst);
                 let result = AirPlaySender::run(
                     SenderConfig {
                         host: &host_c,
@@ -206,8 +211,10 @@ impl StreamSession {
                         credentials: creds.clone(),
                         profile: &profile_c,
                         pin: None,
+                        after_reconnect,
                     },
                     &pcm_rx,
+                    &capture_health_rx,
                     &pin_rx,
                     Arc::clone(&stop_flag),
                     move |line| {
@@ -245,6 +252,15 @@ impl StreamSession {
                             "[health] episode=reconnecting attempt={attempt} in {delay}ms ({e:#})"
                         ));
                         let _ = stability.lock().record_stress("reconnecting");
+                        let mut flushed = 0usize;
+                        while pcm_rx.try_recv().is_ok() {
+                            flushed += 1;
+                        }
+                        if flushed > 0 {
+                            log_err.emit_log(&format!(
+                                "Flushed {flushed} captured frame(s) while reconnecting."
+                            ));
+                        }
                         std::thread::sleep(Duration::from_millis(delay));
                     }
                 }
@@ -379,10 +395,15 @@ pub fn log_to_file(line: &str) {
     let timestamp = chrono_lite_timestamp();
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "[{timestamp}] {line}");
+        let _ = f.flush();
     }
 }
 
 pub(crate) fn chrono_lite_timestamp() -> String {
+    local_time_hms().unwrap_or_else(utc_time_hms)
+}
+
+fn utc_time_hms() -> String {
     use std::time::SystemTime;
     let dur = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -391,7 +412,22 @@ pub(crate) fn chrono_lite_timestamp() -> String {
     let h = (secs / 3600 % 24) as u32;
     let m = (secs / 60 % 60) as u32;
     let s = (secs % 60) as u32;
-    format!("{h:02}:{m:02}:{s:02}")
+    format!("{h:02}:{m:02}:{s:02}Z")
+}
+
+#[cfg(windows)]
+fn local_time_hms() -> Option<String> {
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let st = unsafe { GetLocalTime() };
+    Some(format!(
+        "{:02}:{:02}:{:02}",
+        st.wHour, st.wMinute, st.wSecond
+    ))
+}
+
+#[cfg(not(windows))]
+fn local_time_hms() -> Option<String> {
+    None
 }
 
 pub async fn discover_receivers() -> anyhow::Result<Vec<RaopReceiver>> {
