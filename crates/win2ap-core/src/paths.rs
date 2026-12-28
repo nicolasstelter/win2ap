@@ -48,3 +48,30 @@ impl AppPaths {
             .join("setup-firewall.ps1")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_file_sanitizes_host() {
+        let p = AppPaths::pairing_file("192.168.1.1", 7000);
+        assert!(p.ends_with("192.168.1.1_7000.json"));
+        assert!(p.components().any(|c| c.as_os_str() == "pairings"));
+
+        let hostile = AppPaths::pairing_file("evil host:7000/../x", 1234);
+        let file = hostile
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(!file.contains(' '));
+        assert!(!file.contains(':'));
+        assert!(file.ends_with(".json"));
+        assert!(file.contains("1234"));
+
+        let symbols = AppPaths::pairing_file("a@b#c$d%", 80);
+        let sym_name = symbols.file_name().unwrap().to_string_lossy();
+        assert_eq!(sym_name, "a_b_c_d__80.json");
+    }
+}

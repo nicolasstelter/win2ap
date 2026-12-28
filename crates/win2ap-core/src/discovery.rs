@@ -92,7 +92,7 @@ fn ipv4(addrs: &std::collections::HashSet<IpAddr>) -> Option<String> {
     addrs.iter().find(|a| a.is_ipv4()).map(|a| a.to_string())
 }
 
-fn friendly_name(full: &str) -> String {
+pub(crate) fn friendly_name(full: &str) -> String {
     if let Some(at) = full.find('@') {
         let rest = &full[at + 1..];
         let end = rest.find("._raop").unwrap_or(rest.len());
@@ -109,5 +109,57 @@ mod tests {
     fn normalize_hex_flags() {
         assert_eq!(normalize_txt_line("sf=0x44"), "sf=68");
         assert_eq!(normalize_txt_line("flags=0x4"), "flags=4");
+    }
+
+    #[test]
+    fn normalize_txt_batch_and_non_hex() {
+        let raw = vec![
+            "sf=0x44".into(),
+            "cn=0,1,2,3".into(),
+            "flags=0X10".into(),
+            "invalidhex=0xZZ".into(),
+        ];
+        let out = normalize_txt(&raw);
+        assert_eq!(out[0], "sf=68");
+        assert_eq!(out[1], "cn=0,1,2,3");
+        assert_eq!(out[2], "flags=16");
+        assert_eq!(out[3], "invalidhex=0xZZ");
+        assert_eq!(normalize_txt_line("noequals"), "noequals");
+    }
+
+    #[test]
+    fn txt_for_host_exact_and_fallback() {
+        let receivers = vec![
+            RaopReceiver {
+                name: "Living Room".into(),
+                host: "192.168.1.10".into(),
+                port: 7000,
+                txt: vec!["sf=0x44".into()],
+            },
+            RaopReceiver {
+                name: "Bedroom".into(),
+                host: "192.168.1.20".into(),
+                port: 5000,
+                txt: vec!["pk=abc".into()],
+            },
+        ];
+        assert_eq!(txt_for_host(&receivers, "192.168.1.10", 7000), vec!["sf=68"]);
+        assert_eq!(txt_for_host(&receivers, "192.168.1.10", 9999), vec!["sf=68"]);
+        assert_eq!(txt_for_host(&receivers, "192.168.1.20", 5000), vec!["pk=abc"]);
+        assert!(txt_for_host(&receivers, "10.0.0.1", 7000).is_empty());
+    }
+
+    #[test]
+    fn friendly_name_raop_decoding() {
+        assert_eq!(
+            friendly_name("deadbeef@Living\\032Room._raop._tcp.local."),
+            "Living Room"
+        );
+        assert_eq!(
+            friendly_name("x@Apple\\032TV._raop._tcp.local."),
+            "Apple TV"
+        );
+        assert_eq!(friendly_name("no_at_sign"), "no_at_sign");
+        assert_eq!(friendly_name("id@DeviceOnly"), "DeviceOnly");
     }
 }
