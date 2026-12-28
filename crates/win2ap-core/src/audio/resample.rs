@@ -75,6 +75,6 @@ impl CapturePcmPipeline {
     }
 }
 
-fn f32_to_s16(v: f32) -> i16 {
+pub(crate) fn f32_to_s16(v: f32) -> i16 {
     (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
 }
