@@ -98,4 +98,67 @@ mod tests {
         let back: AppSettings = serde_json::from_str(&j).unwrap();
         assert_eq!(back.playback_delay_ms, 80);
     }
+
+    fn sample_valid() -> AppSettings {
+        AppSettings {
+            streaming_quality_preset: "fidelity".into(),
+            playback_delay_ms: 200,
+            show_in_taskbar: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn normalize_resets_invalid_preset() {
+        let mut s = sample_valid();
+        s.streaming_quality_preset = "ultra".into();
+        s.normalize();
+        assert_eq!(s.streaming_quality_preset, "balanced");
+    }
+
+    #[test]
+    fn normalize_resets_invalid_delay_too_low() {
+        let mut s = sample_valid();
+        s.playback_delay_ms = 29;
+        s.normalize();
+        assert_eq!(
+            s.playback_delay_ms,
+            StreamingProfileResolver::DEFAULT_DELAY_MS
+        );
+    }
+
+    #[test]
+    fn normalize_resets_invalid_delay_too_high() {
+        let mut s = sample_valid();
+        s.playback_delay_ms = 501;
+        s.normalize();
+        assert_eq!(
+            s.playback_delay_ms,
+            StreamingProfileResolver::DEFAULT_DELAY_MS
+        );
+    }
+
+    #[test]
+    fn normalize_keeps_valid_preset_and_delay() {
+        let mut s = sample_valid();
+        s.normalize();
+        assert_eq!(s.streaming_quality_preset, "fidelity");
+        assert_eq!(s.playback_delay_ms, 200);
+    }
+
+    #[test]
+    fn normalize_forces_show_in_taskbar_false() {
+        let mut s = sample_valid();
+        assert!(s.show_in_taskbar);
+        s.normalize();
+        assert!(!s.show_in_taskbar);
+    }
+
+    #[test]
+    fn normalize_preset_case_insensitive_valid() {
+        let mut s = sample_valid();
+        s.streaming_quality_preset = "STABLE".into();
+        s.normalize();
+        assert_eq!(s.streaming_quality_preset, "STABLE");
+    }
 }
