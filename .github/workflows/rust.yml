@@ -17,6 +17,6 @@ jobs:
       - name: Build
         run: cargo build --release -p win2ap -p win2ap-core
       - name: Test
-        run: cargo test -p win2ap-core
+        run: cargo test --workspace
       - name: Spike example builds
         run: cargo build -p ap2_spike

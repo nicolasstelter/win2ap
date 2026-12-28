@@ -508,3 +508,17 @@ fn warn_if_missing_txt(
     }
     log("Warning: no mDNS TXT records — discovery may have failed.");
 }
+#[cfg(test)]
+mod tests {
+    use super::chrono_lite_timestamp;
+
+    #[test]
+    fn timestamp_hms_format() {
+        let t = chrono_lite_timestamp();
+        let parts: Vec<_> = t.split(':').collect();
+        assert_eq!(parts.len(), 3);
+        assert!(parts
+            .iter()
+            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_digit())));
+    }
+}
