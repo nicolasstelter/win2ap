@@ -377,11 +377,56 @@ pub fn save_credentials(host: &str, port: u16, cred: &HapCredentials) -> anyhow:
 #[cfg(test)]
 mod tests {
     use super::parse_stored_credentials;
+    use cidermill_airplay::pairing::HapCredentials;
+
+    fn sample_storage_four_part() -> String {
+        let hex64 = "ab".repeat(32);
+        format!("{hex64}:{hex64}:{hex64}:{hex64}")
+    }
+
+    #[test]
+    fn cidermill_four_part_storage_string_parses() {
+        let raw = sample_storage_four_part();
+        let cred = parse_stored_credentials(&raw).expect("four-part storage");
+        assert_eq!(cred.to_storage_string(), raw);
+    }
+
+    #[test]
+    fn trims_surrounding_whitespace() {
+        let inner = sample_storage_four_part();
+        let raw = format!("  \n{inner}  ");
+        assert!(parse_stored_credentials(&raw).is_ok());
+    }
 
     #[test]
     fn legacy_five_part_credentials_strips_label() {
         let hex64 = "ab".repeat(32);
         let raw = format!("node-label:{hex64}:{hex64}:{hex64}:{hex64}");
-        assert!(parse_stored_credentials(&raw).is_ok());
+        let cred = parse_stored_credentials(&raw).expect("legacy five-part");
+        let expected = parse_stored_credentials(&sample_storage_four_part()).unwrap();
+        assert_eq!(cred, expected);
+    }
+
+    #[test]
+    fn garbage_and_malformed_are_rejected() {
+        let short_hex = "zz".repeat(16);
+        for raw in [
+            "",
+            "not-credentials",
+            "a:b:c",
+            "one:two:three:four:five:six",
+            short_hex.as_str(),
+        ] {
+            assert!(
+                parse_stored_credentials(raw).is_err(),
+                "expected error for {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_hex_lengths_fail() {
+        let short = "aa:bb:cc:dd";
+        assert!(parse_stored_credentials(short).is_err());
     }
 }
