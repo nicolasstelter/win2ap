@@ -107,11 +107,17 @@ impl StreamMetrics {
         self.capture_idle
     }
 
-    pub fn session_healthy_for_calibration(&self, target_stash_frames: u32) -> bool {
-        self.underrun_full == 0
+    pub fn session_healthy_for_calibration(
+        &self,
+        effective_target_stash_frames: u32,
+        final_tier: u8,
+    ) -> bool {
+        final_tier == 0
+            && self.underrun_full == 0
+            && self.underrun_low < 5
             && self
                 .stash_min_frames()
-                .map(|m| m >= target_stash_frames.saturating_sub(1))
+                .map(|m| m >= effective_target_stash_frames.saturating_sub(1))
                 .unwrap_or(true)
     }
 
@@ -207,8 +213,8 @@ mod tests {
     fn session_health_flags_underrun() {
         let mut m = StreamMetrics::default();
         m.record_stash_frames(7);
-        assert!(m.session_healthy_for_calibration(7));
+        assert!(m.session_healthy_for_calibration(7, 0));
         m.record_underrun_full();
-        assert!(!m.session_healthy_for_calibration(7));
+        assert!(!m.session_healthy_for_calibration(7, 0));
     }
 }

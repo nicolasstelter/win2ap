@@ -37,6 +37,53 @@ impl Default for StabilityCalibration {
     }
 }
 
+/// Playout target (frames) matching [`StabilityController::prebuffer_frames`] at session end.
+pub fn effective_target_stash_frames(
+    profile: &EffectiveStreamProfile,
+    persisted_extra_prebuffer: i32,
+    metrics: &StreamMetrics,
+    final_tier: u8,
+) -> u32 {
+    let max_prebuffer = (profile.prebuffer_frames + 6).min(16);
+    let jitter = metrics.jitter_margin_frames_from_capture();
+    let mut v = profile.prebuffer_frames
+        + persisted_extra_prebuffer.clamp(0, 6)
+        + jitter;
+    if profile.stability_adapt {
+        if final_tier >= 2 {
+            v += 4;
+        } else if final_tier >= 1 {
+            v += 2;
+        }
+    }
+    v.min(max_prebuffer).max(1) as u32
+}
+
+pub fn session_was_stressed(
+    metrics: &StreamMetrics,
+    effective_target: u32,
+    final_tier: u8,
+) -> bool {
+    if final_tier >= 1 {
+        return true;
+    }
+    if metrics.underrun_full_count() > 0 {
+        return true;
+    }
+    if metrics.capture_idle_count() >= 3 {
+        return true;
+    }
+    if metrics.underrun_low_count() >= 12 {
+        return true;
+    }
+    if let Some(min) = metrics.stash_min_frames() {
+        if min + 3 < effective_target {
+            return true;
+        }
+    }
+    false
+}
+
 impl StabilityCalibration {
     pub fn max_extra_prebuffer_for_preset(preset: &str) -> i32 {
         match preset {
@@ -59,18 +106,19 @@ impl StabilityCalibration {
         profile: &EffectiveStreamProfile,
         metrics: &StreamMetrics,
         final_tier: u8,
-        target_stash_frames: u32,
+        effective_target_stash_frames: u32,
     ) {
         self.last_tier = final_tier;
         self.capture_interval_p95_ms = metrics.capture_interval_p95_ms();
-        let healthy = metrics.session_healthy_for_calibration(target_stash_frames);
+        let healthy =
+            metrics.session_healthy_for_calibration(effective_target_stash_frames, final_tier);
         self.last_session_healthy = healthy;
 
         if healthy {
             if self.recommended_extra_prebuffer_frames > 0 {
                 self.recommended_extra_prebuffer_frames -= 1;
             }
-        } else if metrics.underrun_full_count() > 0 || metrics.capture_idle_count() >= 3 {
+        } else if session_was_stressed(metrics, effective_target_stash_frames, final_tier) {
             self.recommended_extra_prebuffer_frames += 1;
         }
 
@@ -109,8 +157,11 @@ mod tests {
             ..Default::default()
         };
         let mut m = StreamMetrics::default();
-        m.record_stash_frames(7);
-        cal.apply_session_result(&balanced_profile(), &m, 0, 7);
+        for _ in 0..5 {
+            m.record_stash_frames(9);
+        }
+        let effective = effective_target_stash_frames(&balanced_profile(), 3, &m, 0);
+        cal.apply_session_result(&balanced_profile(), &m, 0, effective);
         assert_eq!(cal.recommended_extra_prebuffer_frames, 2);
     }
 
@@ -120,8 +171,57 @@ mod tests {
         let mut m = StreamMetrics::default();
         m.record_underrun_full();
         for _ in 0..4 {
-            cal.apply_session_result(&balanced_profile(), &m, 1, 7);
+            let effective = effective_target_stash_frames(&balanced_profile(), cal.recommended_extra_prebuffer_frames, &m, 1);
+            cal.apply_session_result(&balanced_profile(), &m, 1, effective);
         }
         assert!(cal.recommended_extra_prebuffer_frames <= 4);
+    }
+
+    #[test]
+    fn low_stash_only_increases_extra() {
+        let mut cal = StabilityCalibration::default();
+        let mut m = StreamMetrics::default();
+        for _ in 0..15 {
+            m.record_underrun_low();
+        }
+        m.record_stash_frames(3);
+        let effective = effective_target_stash_frames(&balanced_profile(), 0, &m, 1);
+        assert!(effective >= 9);
+        cal.apply_session_result(&balanced_profile(), &m, 1, effective);
+        assert_eq!(cal.recommended_extra_prebuffer_frames, 1);
+        assert!(!cal.last_session_healthy);
+    }
+
+    #[test]
+    fn stash_min_13_not_healthy_against_effective_9() {
+        let mut m = StreamMetrics::default();
+        m.record_stash_frames(13);
+        assert!(m.session_healthy_for_calibration(7, 0));
+        assert!(m.session_healthy_for_calibration(9, 0));
+        m.record_stash_frames(2);
+        assert!(!m.session_healthy_for_calibration(9, 0));
+    }
+
+    #[test]
+    fn effective_target_includes_tier_and_jitter() {
+        let mut m = StreamMetrics::default();
+        m.record_capture_frame_emitted();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        m.record_capture_frame_emitted();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        m.record_capture_frame_emitted();
+        let t = effective_target_stash_frames(&balanced_profile(), 1, &m, 1);
+        assert!(t >= 10);
+    }
+
+    #[test]
+    fn persist_p95_on_apply() {
+        let mut cal = StabilityCalibration::default();
+        let mut m = StreamMetrics::default();
+        m.record_capture_frame_emitted();
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        m.record_capture_frame_emitted();
+        cal.apply_session_result(&balanced_profile(), &m, 0, 7);
+        assert!(cal.capture_interval_p95_ms.is_some());
     }
 }

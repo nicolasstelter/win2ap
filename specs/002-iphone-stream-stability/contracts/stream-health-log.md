@@ -22,7 +22,7 @@ Health lines are written to **stream.log** (and forwarded to the tray when appli
 |------|------|
 | `pcm_backpressure` | Internal PCM stash exceeds prebuffer + 4 frames while streaming |
 | `pcm_underrun` | Stash low or RTP packet due below one frame; full underruns **hold stash** and send silence; `detail` may include `low stash=` or `hold stash, send silence` |
-| `calibration` | WASAPI capture format at start or playout calibration (`capture_p50_ms`, `extra_prebuffer`, `jitter_margin`, device `rate=` / `period_`) |
+| `calibration` | WASAPI device format; playout `capture_p50_ms` / `capture_p95_ms`, `extra_prebuffer`, `jitter_margin`; or `in_session_extra_prebuffer=N reason=chronic_low_stash` when stash stays low ≥30s |
 | `pcm_drop` | Stash trimmed to cap (oldest samples dropped) |
 | `capture_starvation` | Capture queue full or sender idle with stash below target |
 | `stash_backlog` | Stash well above playout target (latency building; may sound late/skippy) |
@@ -53,4 +53,4 @@ On session stop, append:
 session summary: duration=<sec>s health_pcm=<n> health_pcm_underrun=<n> health_pcm_drop=<n> health_capture_starvation=<n> health_stash_backlog=<n> health_rtp=<n> health_recovered=<n> health_disconnect=<n> health_stability_tier=<n> health_tv_pause=<n> metrics_capture_p95=<ms|-> metrics_underrun_full=<n> metrics_underrun_low=<n> metrics_capture_idle=<n> metrics_stash_min=<n|-> profile=<summaryLine>
 ```
 
-`stream_pulse` and `calibration` lines are diagnostic only and are **not** included in `health_*` counters. Session end updates persisted `stabilityCalibration` in user settings (extra prebuffer margin learned per machine).
+`stream_pulse` and `calibration` lines are diagnostic only and are **not** included in `health_*` counters. Session end updates persisted `stabilityCalibration` in user settings using **effective** playout target (base + persisted extra + jitter margin + tier), `metrics_underrun_low`, `metrics_stash_min`, and `final_tier`. Increments `recommendedExtraPrebufferFrames` when stressed; decays only on fully healthy sessions (`final_tier=0`, low underruns, stash_min near effective target). High `capture_p95_ms` with virtual cable may log `WARNING:` suggesting direct loopback or Smooth preset.

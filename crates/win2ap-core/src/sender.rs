@@ -30,6 +30,7 @@ pub struct SenderConfig<'a> {
     pub after_reconnect: bool,
     pub machine_extra_prebuffer: i32,
     pub metrics: Arc<Mutex<StreamMetrics>>,
+    pub use_virtual_output: bool,
 }
 
 fn drain_pcm_queue(pcm_rx: &Receiver<[i16; PCM_FRAME_SAMPLES]>) -> usize {
@@ -146,6 +147,9 @@ impl AirPlaySender {
         let mut prebuffer_logged = false;
         let mut warmup_full_since: Option<Instant> = None;
         let mut playout_underrun = false;
+        let mut chronic_low_stash_since: Option<Instant> = None;
+        let mut in_session_extra_bumped = false;
+        let mut high_capture_jitter_warned = false;
         const WARMUP_HOLD: Duration = Duration::from_secs(1);
 
         while !stop.load(Ordering::SeqCst) {
@@ -291,11 +295,42 @@ impl AirPlaySender {
                                 stability.jitter_margin_frames(),
                             ),
                         ));
+                        if !high_capture_jitter_warned && cfg.use_virtual_output {
+                            if let Some(p95) = m.capture_interval_p95_ms() {
+                                if p95 > 11.0 {
+                                    high_capture_jitter_warned = true;
+                                    on_log(&format!(
+                                        "WARNING: Capture interval high ({p95:.1} ms); try Settings → direct loopback or Smooth preset if audio glitches."
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    if audio_started {
+                        if stash_frames + 3 < target_stash_frames {
+                            let since = chronic_low_stash_since
+                                .get_or_insert_with(Instant::now);
+                            if !in_session_extra_bumped
+                                && since.elapsed() >= Duration::from_secs(30)
+                            {
+                                stability.bump_machine_extra_prebuffer(cfg.profile, 1);
+                                in_session_extra_bumped = true;
+                                chronic_low_stash_since = None;
+                                on_log(&HealthEpisode::Calibration.format_line(&format!(
+                                    "in_session_extra_prebuffer={} reason=chronic_low_stash",
+                                    stability.machine_extra_prebuffer()
+                                )));
+                            }
+                        } else {
+                            chronic_low_stash_since = None;
+                        }
                     }
                     let target_samples = target_stash_frames * PCM_FRAME_SAMPLES;
+                    let playout_floor_frames =
+                        (target_stash_frames.saturating_sub(3)).max(4);
                     if audio_started
-                        && stash_frames <= 3
-                        && last_low_stash_log.elapsed() > Duration::from_millis(500)
+                        && stash_frames < playout_floor_frames
+                        && last_low_stash_log.elapsed() > Duration::from_secs(2)
                     {
                         on_log(&HealthEpisode::PcmUnderrun.format_line(&format!(
                             "low stash={stash_frames} frames (risk of stutter)"
@@ -361,7 +396,7 @@ impl AirPlaySender {
                     }
                     if audio_started
                         && pulled == 0
-                        && stash_frames < target_stash_frames
+                        && stash_frames < 2
                         && last_starvation_log.elapsed() > Duration::from_secs(2)
                     {
                         on_log(&HealthEpisode::CaptureStarvation.format_line(&format!(
@@ -391,7 +426,7 @@ impl AirPlaySender {
                         )));
                         last_backlog_log = Instant::now();
                     }
-                    let max_packets_per_tick = if stash_frames < 4 {
+                    let max_packets_per_tick = if stash_frames < target_stash_frames {
                         1
                     } else {
                         match send_phase {
@@ -410,7 +445,8 @@ impl AirPlaySender {
                                 if !audio_started {
                                     break;
                                 }
-                                if stash.len() < need {
+                                let below_floor = stash_frames < playout_floor_frames;
+                                if stash.len() < need || below_floor {
                                     let samples = stash.len();
                                     playout_underrun = true;
                                     let chunk: Vec<i32> = vec![0i32; need];
@@ -418,17 +454,26 @@ impl AirPlaySender {
                                         && last_underrun_log.elapsed()
                                             > Duration::from_secs(2)
                                     {
-                                        on_log(&HealthEpisode::PcmUnderrun.format_line(&format!(
-                                            "need {need} samples have {samples} — hold stash, send silence"
-                                        )));
-                                        record_stress_logged(
-                                            &mut stability,
-                                            "pcm_underrun",
-                                            &mut on_log,
-                                        );
-                                        metrics.lock().record_underrun_full();
+                                        let detail = if below_floor && samples >= need {
+                                            format!(
+                                                "stash={stash_frames} frames below floor={playout_floor_frames} — hold buffer, send silence"
+                                            )
+                                        } else {
+                                            format!(
+                                                "need {need} samples have {samples} — hold stash, send silence"
+                                            )
+                                        };
+                                        on_log(&HealthEpisode::PcmUnderrun.format_line(&detail));
+                                        if !below_floor || samples < need {
+                                            record_stress_logged(
+                                                &mut stability,
+                                                "pcm_underrun",
+                                                &mut on_log,
+                                            );
+                                            metrics.lock().record_underrun_full();
+                                            pulse_underruns += 1;
+                                        }
                                         last_underrun_log = Instant::now();
-                                        pulse_underruns += 1;
                                     }
                                     match data.send(sender.packet(&chunk)?) {
                                         Ok(_) => {

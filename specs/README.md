@@ -7,4 +7,6 @@ When validating today:
 - Build per [README](../README.md) (`cargo build --release -p win2ap` → `target/release/win2ap.exe`).
 - Prefer **contracts** (`contracts/*.md`, `settings-schema.json`) and **quickstart.md** over **plan.md** / **tasks.md** file paths, which still mention removed projects (`src/WinAirPlay`, `scripts/airplay-send.js`).
 
-Active work may add new numbered specs (e.g. `004-*`) against the Rust codebase.
+**iPhone-like auto-streaming** (calibration + comparative acceptance): [`006-iphone-like-auto-stream/quickstart.md`](006-iphone-like-auto-stream/quickstart.md) and [`006-iphone-like-auto-stream/contracts/stability-benchmark.md`](006-iphone-like-auto-stream/contracts/stability-benchmark.md).
+
+Older specs `001-*` / `002-*` remain historical; new validation should trace to **`006-*`** where they overlap.

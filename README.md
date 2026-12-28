@@ -59,9 +59,13 @@ While streaming, the log records `[health] episode=…` lines (backpressure, und
 
 **Precedence**: CLI `--delay-ms` / `--quality` → saved `settings.json` → defaults.
 
+### iPhone-like streaming and calibration
+
+Default **balanced** preset auto-tunes buffering per PC (`stabilityCalibration` in `%LOCALAPPDATA%\win2ap\settings.json`). You rarely need to open settings.
+
 ### Stability benchmark (manual)
 
-Before treating a build as production-ready on your LAN, run [`specs/002-iphone-stream-stability/contracts/stability-benchmark.md`](specs/002-iphone-stream-stability/contracts/stability-benchmark.md) against your Apple TV.
+Before treating a build as production-ready on your LAN, run [`specs/006-iphone-like-auto-stream/contracts/stability-benchmark.md`](specs/006-iphone-like-auto-stream/contracts/stability-benchmark.md) (iPhone A/B + calibration Procedure E). Quick validation: [`specs/006-iphone-like-auto-stream/quickstart.md`](specs/006-iphone-like-auto-stream/quickstart.md).
 
 ### AirPlay spike
 

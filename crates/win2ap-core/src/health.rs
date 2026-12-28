@@ -169,6 +169,15 @@ pub fn tray_message_for_health(line: &str) -> Option<String> {
     if line.contains("episode=recovered") && line.contains("airplay_reconnect") {
         return Some("AirPlay connection restored.".into());
     }
+    if line.contains("episode=reconnecting") {
+        return Some("Reconnecting to your speaker…".into());
+    }
+    if line.contains("episode=disconnect") {
+        return Some("AirPlay disconnected — trying to recover…".into());
+    }
+    if line.contains("episode=give_up") {
+        return Some("Could not reconnect — stop, then start streaming again.".into());
+    }
     None
 }
 
@@ -273,6 +282,17 @@ mod tests {
             tray_message_for_health("[health] episode=recovered detail=airplay_reconnect"),
             Some("AirPlay connection restored.".into())
         );
-        assert_eq!(tray_message_for_health("[health] episode=disconnect detail=x"), None);
+        assert_eq!(
+            tray_message_for_health("[health] episode=reconnecting detail=x"),
+            Some("Reconnecting to your speaker…".into())
+        );
+        assert_eq!(
+            tray_message_for_health("[health] episode=disconnect detail=x"),
+            Some("AirPlay disconnected — trying to recover…".into())
+        );
+        assert_eq!(
+            tray_message_for_health("[health] episode=give_up detail=x"),
+            Some("Could not reconnect — stop, then start streaming again.".into())
+        );
     }
 }

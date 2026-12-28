@@ -1,3 +1,4 @@
+use crate::calibration::StabilityCalibration;
 use crate::health::HealthEpisode;
 use crate::profile::EffectiveStreamProfile;
 use crate::stream_metrics::StreamMetrics;
@@ -56,6 +57,13 @@ impl StabilityController {
 
     pub fn set_jitter_margin_frames(&mut self, margin: i32) {
         self.jitter_margin_frames = margin.clamp(0, 4);
+    }
+
+    /// Raise machine extra prebuffer during a stressed session (capped per preset).
+    pub fn bump_machine_extra_prebuffer(&mut self, profile: &EffectiveStreamProfile, delta: i32) {
+        let max_extra = StabilityCalibration::max_extra_prebuffer_for_preset(&profile.quality_preset);
+        self.machine_extra_prebuffer =
+            (self.machine_extra_prebuffer + delta).clamp(0, max_extra);
     }
 
     pub fn tier(&self) -> u8 {

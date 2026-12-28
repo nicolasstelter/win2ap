@@ -77,6 +77,10 @@ impl AppSettings {
         if !StreamingProfileResolver::is_valid_delay(self.playback_delay_ms) {
             self.playback_delay_ms = StreamingProfileResolver::DEFAULT_DELAY_MS;
         }
+        self.stability_calibration.recommended_extra_prebuffer_frames = self
+            .stability_calibration
+            .recommended_extra_prebuffer_frames
+            .clamp(0, 6);
         // Tray-only app; legacy C# optional taskbar window is not used in Rust.
         self.show_in_taskbar = false;
     }
@@ -165,5 +169,34 @@ mod tests {
         s.streaming_quality_preset = "STABLE".into();
         s.normalize();
         assert_eq!(s.streaming_quality_preset, "STABLE");
+    }
+
+    #[test]
+    fn stability_calibration_json_roundtrip_camel_case() {
+        let s = AppSettings {
+            stability_calibration: crate::calibration::StabilityCalibration {
+                recommended_extra_prebuffer_frames: 3,
+                capture_interval_p95_ms: Some(9.5),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let j = serde_json::to_string(&s).unwrap();
+        assert!(j.contains("stabilityCalibration"));
+        assert!(j.contains("recommendedExtraPrebufferFrames"));
+        assert!(j.contains("captureIntervalP95Ms"));
+        let back: AppSettings = serde_json::from_str(&j).unwrap();
+        assert_eq!(
+            back.stability_calibration.recommended_extra_prebuffer_frames,
+            3
+        );
+    }
+
+    #[test]
+    fn normalize_clamps_calibration_extra_to_schema_max() {
+        let mut s = AppSettings::default();
+        s.stability_calibration.recommended_extra_prebuffer_frames = 99;
+        s.normalize();
+        assert_eq!(s.stability_calibration.recommended_extra_prebuffer_frames, 6);
     }
 }

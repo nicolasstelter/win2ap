@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://win2ap.local/schemas/settings-006-auto-stream.json",
+  "title": "win2ap user settings (streaming + calibration)",
+  "description": "Partial schema for iPhone-like auto-streaming features. Extends 001-stream-quality-settings with per-machine calibration.",
+  "type": "object",
+  "properties": {
+    "streamingQualityPreset": {
+      "type": "string",
+      "enum": ["balanced", "fidelity", "stable"],
+      "default": "balanced",
+      "description": "Quality intent: balanced (default + auto-calibration), fidelity (less in-session adaptation), stable (maximum cushion + higher calibration cap)"
+    },
+    "playbackDelayMs": {
+      "type": "integer",
+      "minimum": 30,
+      "maximum": 500,
+      "default": 80,
+      "description": "Scheduling lead time in milliseconds (receiver-side delay)"
+    },
+    "stabilityCalibration": {
+      "type": "object",
+      "description": "Per-machine learned baseline; not shown in normal UI",
+      "properties": {
+        "schemaVersion": { "type": "integer", "minimum": 1, "default": 1 },
+        "recommendedExtraPrebufferFrames": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6,
+          "default": 0,
+          "description": "Persisted extra PCM prebuffer learned across sessions"
+        },
+        "lastTier": { "type": "integer", "minimum": 0, "maximum": 2, "default": 0 },
+        "lastSessionHealthy": { "type": "boolean", "default": true },
+        "captureIntervalP95Ms": { "type": ["number", "null"] },
+        "updatedAt": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false,
+      "default": {}
+    }
+  },
+  "additionalProperties": true
+}

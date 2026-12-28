@@ -613,7 +613,8 @@ fn wire_log_watch(session: Arc<StreamSession>) {
             if line.contains("Error:") || phase == StreamPhase::Error {
                 balloon(
                     "win2ap",
-                    "Stream ended — stop, then start again. Try Settings → Smooth preset or higher delay.",
+                    "Stream ended — stop, then start again (like toggling AirPlay). \
+                     If it keeps failing, try Settings → Smooth preset or a slightly higher delay.",
                 );
             }
             if line == "NEED_PIN" {

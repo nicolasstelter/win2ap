@@ -179,6 +179,20 @@ impl eframe::App for SettingsApp {
                 )
                 .text("Playback delay (ms)"),
             );
+            ui.label(
+                egui::RichText::new(preset_help(&self.draft.streaming_quality_preset))
+                    .small()
+                    .weak(),
+            );
+            ui.label(
+                egui::RichText::new(
+                    "Playback delay helps lip-sync with TV video. \
+                     win2ap auto-tunes buffering for this PC in the background — \
+                     you usually do not need to change these.",
+                )
+                .small()
+                .weak(),
+            );
 
             ui.separator();
             ui.heading("Audio");
@@ -279,7 +293,11 @@ impl eframe::App for SettingsApp {
                 }
             });
             if self.streaming_active {
-                ui.label("Stop streaming before changing routing or quality.");
+                ui.colored_label(
+                    egui::Color32::YELLOW,
+                    "Streaming is active: routing changes need a stop first. \
+                     Quality and delay changes apply on the next stream start.",
+                );
             }
 
             ui.separator();
@@ -302,6 +320,14 @@ fn preset_label(id: &str) -> &'static str {
         "fidelity" => "Responsive (fidelity)",
         "stable" => "Smooth (stable)",
         _ => "Balanced",
+    }
+}
+
+fn preset_help(id: &str) -> &'static str {
+    match id {
+        "fidelity" => "Responsive: lowest latency; less automatic buffering when the network hiccups.",
+        "stable" => "Smooth: extra cushion for busy Wi‑Fi; auto-calibration can add more over time.",
+        _ => "Balanced: iPhone-like default — auto-calibration learns what this PC needs.",
     }
 }
 

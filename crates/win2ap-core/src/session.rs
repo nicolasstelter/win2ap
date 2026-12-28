@@ -212,6 +212,7 @@ impl StreamSession {
         let host_c = host.clone();
         let profile_c = profile.clone();
         let machine_extra_c = machine_extra;
+        let use_virtual_output_c = use_virtual_output;
         let metrics_worker = Arc::clone(&self.inner.stream_metrics);
         let stop_flag = Arc::clone(&inner.stop);
         inner.stop.store(false, Ordering::SeqCst);
@@ -244,6 +245,7 @@ impl StreamSession {
                         after_reconnect,
                         machine_extra_prebuffer: machine_extra_c,
                         metrics: Arc::clone(&metrics_worker),
+                        use_virtual_output: use_virtual_output_c,
                     },
                     &pcm_rx,
                     &capture_health_rx,
@@ -371,11 +373,27 @@ impl StreamSession {
         let profile_snap = self.inner.active_profile.lock().clone();
         let tier = *self.inner.last_stability_tier.lock();
         if let Some(ref profile_snap) = profile_snap {
-            let target = profile_snap.prebuffer_frames as u32;
+            let persisted_extra = settings.stability_calibration.recommended_extra_prebuffer_frames;
+            let effective = crate::calibration::effective_target_stash_frames(
+                profile_snap,
+                persisted_extra,
+                &metrics,
+                tier,
+            );
+            let before = settings.stability_calibration.recommended_extra_prebuffer_frames;
             let mut updated = settings.clone();
-            updated
-                .stability_calibration
-                .apply_session_result(profile_snap, &metrics, tier, target);
+            updated.stability_calibration.apply_session_result(
+                profile_snap,
+                &metrics,
+                tier,
+                effective,
+            );
+            let after = updated.stability_calibration.recommended_extra_prebuffer_frames;
+            if after != before {
+                self.emit_log(&format!(
+                    "Stability calibration: updated extra_prebuffer_frames={after} (persisted)"
+                ));
+            }
             let _ = updated.save();
         }
     }
