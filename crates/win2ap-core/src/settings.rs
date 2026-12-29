@@ -1,8 +1,27 @@
 use crate::calibration::StabilityCalibration;
+use crate::firewall;
 use crate::paths::AppPaths;
 use crate::profile::StreamingProfileResolver;
 use serde::{Deserialize, Serialize};
 use std::fs;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateCheckMode {
+    #[default]
+    Automatic,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub enum UpdateCheckStatus {
+    UpToDate,
+    UpdateAvailable,
+    Offline,
+    ChannelError,
+    ParseError,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -30,7 +49,21 @@ pub struct AppSettings {
     #[serde(default)]
     pub audio_routing_onboarding_dismissed: bool,
     #[serde(default)]
+    pub update_check_mode: UpdateCheckMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_last_check_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_last_status: Option<UpdateCheckStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_offered_version: Option<String>,
+    #[serde(default)]
+    pub update_failure_streak: u32,
+    #[serde(default)]
     pub stability_calibration: StabilityCalibration,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub firewall_declined_hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub firewall_allowed_hosts: Vec<String>,
 }
 
 fn default_port() -> u16 {
@@ -88,6 +121,48 @@ impl AppSettings {
     pub fn copy_from(&mut self, other: &AppSettings) {
         *self = other.clone();
     }
+
+    pub fn should_offer_firewall(&self, host: &str) -> bool {
+        if self.firewall_declined_hosts.iter().any(|h| h == host) {
+            return false;
+        }
+        if self.firewall_allowed_hosts.iter().any(|h| h == host) {
+            return false;
+        }
+        !firewall::receiver_has_inbound_rule(host)
+    }
+
+    pub fn decline_firewall_for(&mut self, host: &str) {
+        if !self.firewall_declined_hosts.iter().any(|h| h == host) {
+            self.firewall_declined_hosts.push(host.to_string());
+        }
+    }
+
+    pub fn note_firewall_allowed(&mut self, host: &str) {
+        if !self.firewall_allowed_hosts.iter().any(|h| h == host) {
+            self.firewall_allowed_hosts.push(host.to_string());
+        }
+        self.firewall_declined_hosts.retain(|h| h != host);
+    }
+
+    pub fn firewall_status_for_host(&self, host: &str) -> FirewallHostStatus {
+        if self.firewall_allowed_hosts.iter().any(|h| h == host)
+            || firewall::receiver_has_inbound_rule(host)
+        {
+            FirewallHostStatus::Allowed
+        } else if self.firewall_declined_hosts.iter().any(|h| h == host) {
+            FirewallHostStatus::Declined
+        } else {
+            FirewallHostStatus::NotSet
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirewallHostStatus {
+    Allowed,
+    Declined,
+    NotSet,
 }
 
 #[cfg(test)]

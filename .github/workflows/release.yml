@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.89.0
+
+      - name: Verify tag matches Cargo.toml version
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag.StartsWith('v')) { throw "Expected tag v{semver}, got $tag" }
+          $fromTag = $tag.Substring(1)
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ($fromTag -ne $cargo) {
+            throw "Tag $tag (version $fromTag) does not match Cargo.toml workspace version $cargo"
+          }
+          "VERSION=$fromTag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Resolve version (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          "VERSION=$cargo" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Test Rust crates
+        run: cargo test -p win2ap-core
+
+      - name: Stage installer inputs
+        shell: pwsh
+        run: ./installer/stage-dist.ps1
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC not found at $iscc" }
+          & $iscc "/DMyAppVersion=$env:VERSION" installer/win2ap.iss
+
+      - name: Write SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -Path dist -Filter "win2ap-$env:VERSION-x64-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "Setup exe not found in dist/" }
+          $hash = (Get-FileHash -Path $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "${hash}  $($setup.Name)" | Set-Content -Path dist/SHA256SUMS.txt -Encoding utf8
+
+      - name: Write update-manifest.json
+        shell: pwsh
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $tag = "v$env:VERSION"
+          $setupName = "win2ap-$env:VERSION-x64-setup.exe"
+          $releaseUrl = if ($repo) { "https://github.com/$repo/releases/tag/$tag" } else { "https://github.com/nicolasstelter/win2ap/releases/tag/$tag" }
+          $assetBase = if ($repo) { "https://github.com/$repo/releases/download/$tag" } else { "https://github.com/nicolasstelter/win2ap/releases/download/$tag" }
+          $manifest = @{
+            version = $env:VERSION
+            tag = $tag
+            setupFileName = $setupName
+            setupDownloadUrl = "$assetBase/$setupName"
+            sha256SumsUrl = "$assetBase/SHA256SUMS.txt"
+            releaseNotesUrl = $releaseUrl
+            publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          }
+          $manifest | ConvertTo-Json -Compress | Set-Content -Path dist/update-manifest.json -Encoding utf8
+
+      - name: Upload to GitHub Release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/win2ap-*-x64-setup.exe
+            dist/SHA256SUMS.txt
+            dist/update-manifest.json
+          generate_release_notes: true
+
+      - name: Upload workflow artifacts (dry run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: win2ap-installer-${{ env.VERSION }}
+          path: |
+            dist/win2ap-*-x64-setup.exe
+            dist/SHA256SUMS.txt
+            dist/update-manifest.json

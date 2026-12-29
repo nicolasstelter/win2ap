@@ -22,6 +22,12 @@ parking_lot = { workspace = true }
 rubato = { workspace = true }
 alac = { workspace = true }
 dirs = { workspace = true }
+reqwest = { workspace = true }
+semver = { workspace = true }
+sha2 = { workspace = true }
+chrono = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+chrono = { workspace = true }
+anyhow = { workspace = true }

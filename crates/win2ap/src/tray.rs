@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use tokio::runtime::Runtime;
@@ -24,6 +24,11 @@ use win2ap_core::session::{
     discover_receivers, test_connection_timeout, StreamPhase, StreamSession,
 };
 use win2ap_core::settings::AppSettings;
+use win2ap_core::updater::{
+    apply_update, check_for_update, is_newer_version, running_version, should_run_automatic_check,
+    update_check_result_display, updater_available, UpdateCheckResult,
+};
+use win2ap_core::UpdateCheckStatus;
 use win2ap_core::VirtualOutput;
 
 use crate::ui;
@@ -33,6 +38,8 @@ const ID_STOP: &str = "win2ap.menu.stop";
 const ID_SETTINGS: &str = "win2ap.menu.settings";
 const ID_REFRESH: &str = "win2ap.menu.refresh";
 const ID_EXIT: &str = "win2ap.menu.exit";
+const ID_CHECK_UPDATES: &str = "win2ap.menu.check_updates";
+const ID_INSTALL_UPDATE: &str = "win2ap.menu.install_update";
 const ID_STREAM_PREFIX: &str = "win2ap.menu.stream.";
 const TOOLTIP_IDLE: &str = "Click to start streaming";
 const TOOLTIP_CONNECTING: &str = "Connecting...";
@@ -48,6 +55,8 @@ pub(crate) struct TrayState {
     settings_process: Option<Child>,
     /// Hidden window (not on taskbar) so winit keeps pumping Win32 messages for the tray HWND.
     pump_window: Option<Window>,
+    pending_update_check: Arc<Mutex<Option<(AppSettings, UpdateCheckResult)>>>,
+    last_update_notified: Option<String>,
 }
 
 #[derive(Debug)]
@@ -65,6 +74,7 @@ struct TrayApp {
 impl TrayApp {
     fn tick(&mut self, _event_loop: &ActiveEventLoop) {
         poll_settings_process(&mut self.state);
+        poll_pending_update_check(&mut self.state);
         sync_status_after_connect_attempt(&mut self.state);
         update_tray_icon(&mut self.state);
     }
@@ -144,6 +154,7 @@ impl ApplicationHandler<TrayWake> for TrayApp {
             wire_log_watch(Arc::clone(&self.state.session));
             self.log_wired = true;
         }
+        maybe_start_automatic_update_check(&mut self.state);
         self.tick(event_loop);
     }
 
@@ -193,6 +204,8 @@ pub fn run_tray() -> anyhow::Result<()> {
         tray: None,
         settings_process: None,
         pump_window: None,
+        pending_update_check: Arc::new(Mutex::new(None)),
+        last_update_notified: None,
     };
 
     let event_loop = EventLoop::<TrayWake>::with_user_event()
@@ -273,6 +286,14 @@ fn handle_menu(id: &MenuId, state: &mut TrayState) {
                 &format!("Could not open settings:\n{e:#}"),
             ),
         }
+        return;
+    }
+    if key == ID_CHECK_UPDATES {
+        run_manual_update_check(state);
+        return;
+    }
+    if key == ID_INSTALL_UPDATE {
+        try_install_offered_update(state);
         return;
     }
     if key == ID_REFRESH {
@@ -514,7 +535,7 @@ fn menu_item(id: impl Into<MenuId>, text: impl AsRef<str>, enabled: bool) -> Men
 }
 
 fn build_menu(
-    _settings: &AppSettings,
+    settings: &AppSettings,
     receivers: &[RaopReceiver],
     status: &str,
     streaming: bool,
@@ -539,6 +560,25 @@ fn build_menu(
     let _ = menu.append(&devices);
     let _ = menu.append(&menu_item(ID_STOP, "Stop streaming", streaming));
     let _ = menu.append(&PredefinedMenuItem::separator());
+    if updater_available() {
+        let _ = menu.append(&menu_item(
+            ID_CHECK_UPDATES,
+            "Check for updates…",
+            true,
+        ));
+        let install_label = settings
+            .update_offered_version
+            .as_ref()
+            .filter(|v| is_newer_version(v, &running_version()))
+            .map(|v| format!("Install update {v}…"))
+            .unwrap_or_else(|| "Install update…".into());
+        let _ = menu.append(&menu_item(
+            ID_INSTALL_UPDATE,
+            install_label,
+            update_offer_available(settings),
+        ));
+        let _ = menu.append(&PredefinedMenuItem::separator());
+    }
     let _ = menu.append(&menu_item(ID_SETTINGS, "Settings…", true));
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&menu_item(ID_REFRESH, "Refresh receivers", true));
@@ -585,6 +625,119 @@ fn load_icon_embedded(file: &str) -> anyhow::Result<Icon> {
         .into_rgba8();
     let (width, height) = img.dimensions();
     Icon::from_rgba(img.into_raw(), width, height).context("tray Icon::from_rgba")
+}
+
+fn update_offer_available(settings: &AppSettings) -> bool {
+    settings
+        .update_offered_version
+        .as_ref()
+        .is_some_and(|v| is_newer_version(v, &running_version()))
+}
+
+fn maybe_start_automatic_update_check(state: &mut TrayState) {
+    if !updater_available() || !should_run_automatic_check(&state.settings) {
+        return;
+    }
+    if state.pending_update_check.lock().unwrap().is_some() {
+        return;
+    }
+    let pending = Arc::clone(&state.pending_update_check);
+    let mut settings = state.settings.clone();
+    std::thread::spawn(move || {
+        let result = check_for_update(&mut settings);
+        *pending.lock().unwrap() = Some((settings, result));
+    });
+}
+
+fn poll_pending_update_check(state: &mut TrayState) {
+    let done = state.pending_update_check.lock().unwrap().take();
+    let Some((settings, result)) = done else {
+        return;
+    };
+    state.settings = settings;
+    process_update_check_result(state, &result, true);
+}
+
+fn run_manual_update_check(state: &mut TrayState) {
+    if !updater_available() {
+        crate::win32::dialog::info("win2ap", "Updates are available for the installed app.");
+        return;
+    }
+    let mut settings = state.settings.clone();
+    let result = check_for_update(&mut settings);
+    state.settings = settings;
+    process_update_check_result(state, &result, false);
+    crate::win32::dialog::info("win2ap", &update_check_result_display(&result));
+}
+
+fn process_update_check_result(state: &mut TrayState, result: &UpdateCheckResult, from_auto: bool) {
+    if result.status != UpdateCheckStatus::UpdateAvailable {
+        if !from_auto {
+            rebuild_tray_menu(state);
+        }
+        return;
+    }
+    let Some(ver) = result.latest_version.as_ref() else {
+        return;
+    };
+    if state.last_update_notified.as_deref() == Some(ver.as_str()) {
+        rebuild_tray_menu(state);
+        return;
+    }
+    state.last_update_notified = Some(ver.clone());
+    balloon(
+        "win2ap",
+        &format!(
+            "Update {ver} is available. Right-click the tray icon → Install update, or open Settings → Updates."
+        ),
+    );
+    rebuild_tray_menu(state);
+}
+
+fn try_install_offered_update(state: &mut TrayState) {
+    if !updater_available() {
+        return;
+    }
+    if state.session.is_active() {
+        crate::win32::dialog::error(
+            "win2ap",
+            "Stop streaming before installing an update.\n\nChoose Stop streaming from the menu, then try again.",
+        );
+        return;
+    }
+    if !update_offer_available(&state.settings) {
+        let mut settings = state.settings.clone();
+        let result = check_for_update(&mut settings);
+        state.settings = settings;
+        if result.status != UpdateCheckStatus::UpdateAvailable {
+            crate::win32::dialog::info("win2ap", &update_check_result_display(&result));
+            return;
+        }
+    }
+    let offered = state
+        .settings
+        .update_offered_version
+        .clone()
+        .unwrap_or_default();
+    let body = format!(
+        "Install win2ap {offered} now?\n\nThe app will close briefly while the update installs, then restart."
+    );
+    if !crate::win32::dialog::confirm("win2ap — Install update", &body) {
+        return;
+    }
+    let mut settings = state.settings.clone();
+    let result = check_for_update(&mut settings);
+    state.settings = settings;
+    let Some(manifest) = result.manifest else {
+        crate::win32::dialog::error(
+            "win2ap",
+            &update_check_result_display(&result),
+        );
+        return;
+    };
+    if let Err(e) = apply_update(&manifest) {
+        crate::win32::dialog::error("win2ap", &format!("Update failed:\n{e:#}"));
+    }
 }
 
 fn apply_startup_registration(settings: &AppSettings) {

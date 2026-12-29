@@ -48,7 +48,11 @@ These files are **not** inside the install folder.
 
 ## Upgrade
 
-Download and run the **newer** setup exe. Your settings and pairings in `%LOCALAPPDATA%\win2ap\` are kept unless release notes say otherwise.
+**Recommended:** After installing from the official setup exe, use **Check for updates** or **Install update** from the tray menu or **Settings → Updates**. win2ap downloads the new setup from GitHub, verifies the checksum, and upgrades in place. Your settings and pairings in `%LOCALAPPDATA%\win2ap\` are kept unless release notes say otherwise.
+
+You can turn off automatic checks under **Settings → Updates** (manual checks only).
+
+**Fallback:** Download and run the **newer** setup exe from [Releases](https://github.com/nicolasstelter/win2ap/releases) yourself—the same data folder is preserved.
 
 ## Uninstall
 

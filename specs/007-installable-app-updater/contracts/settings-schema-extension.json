@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://win2ap.local/schemas/settings-updater-extension.json",
+  "title": "AppSettings updater extension",
+  "description": "Optional fields for in-app update preferences and last-check state; merged into existing settings.json camelCase document.",
+  "type": "object",
+  "properties": {
+    "updateCheckMode": {
+      "type": "string",
+      "enum": ["automatic", "manual"],
+      "default": "automatic",
+      "description": "When manual, update checks run only from tray/Settings user action."
+    },
+    "updateLastCheckAt": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "UTC timestamp of last completed check (success or failure)."
+    },
+    "updateLastStatus": {
+      "type": ["string", "null"],
+      "enum": [
+        "UpToDate",
+        "UpdateAvailable",
+        "Offline",
+        "ChannelError",
+        "ParseError",
+        null
+      ],
+      "description": "Outcome of the most recent check."
+    },
+    "updateOfferedVersion": {
+      "type": ["string", "null"],
+      "description": "Latest version last offered to the user; cleared when running version >= offered."
+    },
+    "updateFailureStreak": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Consecutive automatic check failures; drives backoff."
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://win2ap.local/schemas/update-manifest.json",
+  "title": "win2ap release update manifest",
+  "description": "Attached to each consumer git tag release; consumed by in-app updater (optional static channel) and produced by release workflow.",
+  "type": "object",
+  "required": [
+    "version",
+    "tag",
+    "setupFileName",
+    "setupDownloadUrl",
+    "sha256SumsUrl",
+    "releaseNotesUrl",
+    "publishedAt"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?$",
+      "description": "Semver matching Cargo.toml / installer AppVersion"
+    },
+    "tag": {
+      "type": "string",
+      "pattern": "^v\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?$",
+      "description": "Git tag that triggered the release"
+    },
+    "setupFileName": {
+      "type": "string",
+      "pattern": "^win2ap-[0-9].+-x64-setup\\.exe$",
+      "description": "Primary setup artifact basename"
+    },
+    "setupDownloadUrl": {
+      "type": "string",
+      "format": "uri",
+      "description": "HTTPS URL to download the setup exe (GitHub release asset API or browser download URL)"
+    },
+    "sha256SumsUrl": {
+      "type": "string",
+      "format": "uri",
+      "description": "HTTPS URL to SHA256SUMS.txt for this release"
+    },
+    "releaseNotesUrl": {
+      "type": "string",
+      "format": "uri",
+      "description": "Human-readable release notes page"
+    },
+    "publishedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "minOs": {
+      "type": "string",
+      "default": "Windows 10 1809 x64",
+      "description": "Informational; not enforced in v1 parser"
+    }
+  },
+  "additionalProperties": false
+}

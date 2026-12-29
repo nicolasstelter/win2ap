@@ -1,0 +1,9 @@
+{
+  "version": "9.9.9",
+  "tag": "v9.9.9",
+  "setupFileName": "win2ap-9.9.9-x64-setup.exe",
+  "setupDownloadUrl": "https://example.com/win2ap-9.9.9-x64-setup.exe",
+  "sha256SumsUrl": "https://example.com/SHA256SUMS.txt",
+  "releaseNotesUrl": "https://example.com/releases/v9.9.9",
+  "publishedAt": "2025-01-01T00:00:00Z"
+}

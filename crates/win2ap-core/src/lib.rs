@@ -10,6 +10,7 @@ pub mod calibration;
 pub mod settings;
 pub mod stability;
 pub mod stream_metrics;
+pub mod updater;
 
 pub use profile::{EffectiveStreamProfile, OverrideSource, StreamProfileOverrides};
 pub use sender::{load_credentials, parse_stored_credentials, save_credentials};
@@ -18,4 +19,10 @@ pub use audio::devices::list_render_devices;
 pub use audio::RenderDevice;
 pub use discovery::RaopReceiver;
 pub use audio::virtual_output::VirtualOutput;
-pub use settings::AppSettings;
+pub use firewall::{launch_firewall_for_receiver, receiver_has_inbound_rule, rule_display_name};
+pub use settings::{AppSettings, FirewallHostStatus, UpdateCheckMode, UpdateCheckStatus};
+pub use updater::{
+    apply_update, check_for_update, check_for_update_from_error, check_for_update_from_manifest,
+    download_and_verify, is_newer_version, running_version, should_run_automatic_check,
+    update_check_result_display, updater_available, UpdateCheckResult, UpdateManifest,
+};

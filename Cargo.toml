@@ -42,6 +42,10 @@ parking_lot = "0.12"
 rubato = "0.16"
 alac = "0.5"
 dirs = "6"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
+semver = "1"
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 open = "5"
 tray-icon = "0.19"
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }

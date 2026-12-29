@@ -5,7 +5,12 @@ use win2ap_core::firewall::request_firewall_rule;
 use win2ap_core::list_render_devices;
 use win2ap_core::paths::AppPaths;
 use win2ap_core::profile::StreamingProfileResolver;
-use win2ap_core::settings::AppSettings;
+use win2ap_core::settings::{AppSettings, UpdateCheckMode};
+use win2ap_core::updater::{
+    apply_update, check_for_update, is_newer_version, running_version, update_check_result_display,
+    updater_available, UpdateManifest,
+};
+use win2ap_core::UpdateCheckStatus;
 use win2ap_core::VirtualOutput;
 
 /// Runs the settings UI on this process's main thread (`win2ap settings` CLI).
@@ -56,6 +61,9 @@ pub fn run_main(args: &[String]) -> i32 {
                 tray_icon_promoted: tray.promoted,
                 tray_icon_message: None,
                 taskbar_icon_applied: false,
+                update_status: None,
+                update_manifest: None,
+                update_busy: false,
             }))
         }),
     ) {
@@ -97,6 +105,9 @@ struct SettingsApp {
     tray_icon_promoted: bool,
     tray_icon_message: Option<String>,
     taskbar_icon_applied: bool,
+    update_status: Option<String>,
+    update_manifest: Option<UpdateManifest>,
+    update_busy: bool,
 }
 
 impl SettingsApp {
@@ -125,6 +136,46 @@ impl SettingsApp {
                 self.tray_icon_message = Some(e);
                 false
             }
+        }
+    }
+
+    fn run_update_check(&mut self) {
+        self.update_busy = true;
+        let result = check_for_update(&mut self.draft);
+        let _ = self.draft.save();
+        self.update_manifest = result.manifest.clone();
+        self.update_status = Some(update_check_result_display(&result));
+        self.update_busy = false;
+    }
+
+    fn try_install_update(&mut self) {
+        if self.streaming_active {
+            self.update_status =
+                Some("Stop streaming from the tray, then install the update.".into());
+            return;
+        }
+        if !crate::win32::dialog::confirm(
+            "Install update",
+            "Install the offered update now?\n\nwin2ap will close briefly, then restart.",
+        ) {
+            return;
+        }
+        self.update_busy = true;
+        let result = check_for_update(&mut self.draft);
+        let _ = self.draft.save();
+        if result.status != UpdateCheckStatus::UpdateAvailable {
+            self.update_status = Some(update_check_result_display(&result));
+            self.update_busy = false;
+            return;
+        }
+        let Some(manifest) = result.manifest else {
+            self.update_status = Some("Update information is unavailable.".into());
+            self.update_busy = false;
+            return;
+        };
+        if let Err(e) = apply_update(&manifest) {
+            self.update_status = Some(format!("Update failed: {e:#}"));
+            self.update_busy = false;
         }
     }
 }
@@ -275,6 +326,69 @@ impl eframe::App for SettingsApp {
                 .clicked()
             {
                 let _ = open::that("ms-settings:taskbar");
+            }
+
+            if updater_available() {
+                ui.separator();
+                ui.heading("Updates");
+                ui.label(format!(
+                    "Installed version {}",
+                    env!("CARGO_PKG_VERSION")
+                ));
+                let automatic = self.draft.update_check_mode == UpdateCheckMode::Automatic;
+                let mut auto = automatic;
+                if ui
+                    .checkbox(&mut auto, "Check for updates automatically")
+                    .changed()
+                {
+                    self.draft.update_check_mode = if auto {
+                        UpdateCheckMode::Automatic
+                    } else {
+                        UpdateCheckMode::Manual
+                    };
+                }
+                if let Some(at) = &self.draft.update_last_check_at {
+                    ui.label(
+                        egui::RichText::new(format!("Last check: {at}"))
+                            .small()
+                            .weak(),
+                    );
+                }
+                if let Some(msg) = &self.update_status {
+                    ui.label(msg);
+                }
+                ui.horizontal(|ui| {
+                    let can_check = !self.update_busy;
+                    ui.add_enabled_ui(can_check, |ui| {
+                        if ui.button("Check now").clicked() {
+                            self.run_update_check();
+                        }
+                    });
+                    let offer = self
+                        .draft
+                        .update_offered_version
+                        .as_ref()
+                        .is_some_and(|v| is_newer_version(v, &running_version()));
+                    ui.add_enabled_ui(offer && !self.update_busy && !self.streaming_active, |ui| {
+                        if ui.button("Install update").clicked() {
+                            self.try_install_update();
+                        }
+                    });
+                    if let Some(m) = &self.update_manifest {
+                        if ui.link("Release notes").clicked() {
+                            let _ = open::that(&m.release_notes_url);
+                        }
+                    }
+                });
+                if self.streaming_active {
+                    ui.colored_label(
+                        egui::Color32::YELLOW,
+                        "Stop streaming before installing an update.",
+                    );
+                }
+                if self.update_busy {
+                    ui.spinner();
+                }
             }
 
             ui.separator();
