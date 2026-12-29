@@ -2,7 +2,10 @@ pub mod capture;
 pub mod default_device;
 pub mod devices;
 pub mod mute;
+pub mod playout;
 pub mod render_playback;
+
+pub use playout::QueueDelay;
 pub mod resample;
 pub mod virtual_output;
 

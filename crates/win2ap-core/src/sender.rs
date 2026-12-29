@@ -1,4 +1,3 @@
-use crate::adapters::cidermill::to_cidermill_credentials;
 use crate::adapters::cidermill_outbound::{self, OutboundConfig};
 use crate::audio::PCM_FRAME_SAMPLES;
 use crate::capture_hub::CaptureFanout;
@@ -11,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32};
 use std::sync::Arc;
 
 pub use crate::adapters::cidermill::{
-    load_credentials, parse_stored_credentials, save_credentials,
+    clear_credentials, load_credentials, parse_stored_credentials, save_credentials,
 };
 
 pub struct SenderConfig<'a> {
@@ -43,16 +42,12 @@ impl AirPlaySender {
         stop: Arc<AtomicBool>,
         on_log: impl FnMut(&str) + Send + 'static,
     ) -> anyhow::Result<()> {
-        let credentials = match cfg.credentials.as_ref() {
-            None => None,
-            Some(c) => Some(to_cidermill_credentials(c)?),
-        };
         cidermill_outbound::run(
             OutboundConfig {
                 host: cfg.host,
                 port: cfg.port,
                 name: cfg.name,
-                credentials,
+                credentials: cfg.credentials.clone(),
                 profile: cfg.profile,
                 pin: cfg.pin,
                 after_reconnect: cfg.after_reconnect,

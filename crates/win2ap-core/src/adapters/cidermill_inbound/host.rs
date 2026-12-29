@@ -1,13 +1,16 @@
 //! AirPlay TCP/UDP host loop (adapted from cidermill-airplay `examples/receiver.rs`).
 
+use crate::adapters::cidermill_rtp::InboundStream;
+use crate::audio::playout::QueueDelay;
 use crate::audio::render_playback::WasapiPcmSink;
 use crate::session::log_to_file;
 use cidermill_airplay::receiver::{
     AudioStreamSetup, PortAllocator, PortKind, RealtimeStream, RealtimeStreamConfig,
-    ReceiverConfig, ReceiverConnection, ReceiverEvent, SessionTiming, StreamOutput,
+    ReceiverConfig, ReceiverConnection, ReceiverEvent, SessionTiming, SinkDelay, StreamOutput,
 };
 use cidermill_airplay::timing::{ClockEstimate, NtpFollower};
 use cidermill_airplay::{AirPlayError, NtpTimestamp, OsRng, Result};
+use iopp_ap::rtp::{format_inbound_carriage_detail, InboundCarriageSampler, InboundCarriageSource};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -17,6 +20,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const LOG_PREFIX: &str = "[receive]";
+
+fn sink_delay(queue: QueueDelay) -> SinkDelay {
+    match queue {
+        QueueDelay::Known(duration) => SinkDelay::Known(duration),
+        QueueDelay::Unknown => SinkDelay::Unknown,
+    }
+}
 
 pub struct HostOptions {
     pub output_device_id: Option<String>,
@@ -80,7 +90,7 @@ impl Ports {
         };
         let data = take(&mut self.udp, setup.data_port)?;
         let control = take(&mut self.udp, setup.control_port)?;
-        data.set_read_timeout(Some(Duration::from_millis(2)))?;
+        data.set_read_timeout(Some(iopp_ap::rtp::RecvDeadline::default().deadline.budget))?;
         control.set_nonblocking(true)?;
         let sender_control = (setup.sender_control_port != 0)
             .then(|| SocketAddr::new(peer, setup.sender_control_port));
@@ -106,7 +116,9 @@ impl Ports {
                 };
             let mut datagram = [0u8; 2048];
             let mut last_heard = Instant::now();
-            'stream: while last_heard.elapsed() < Duration::from_secs(3)
+            let mut heard_any = false;
+            let mut inbound = InboundCarriageSampler::default();
+            'stream: while (!heard_any || last_heard.elapsed() < Duration::from_secs(3))
                 && !clocks.closed.load(Ordering::Relaxed)
                 && !stop_listener.load(Ordering::Relaxed)
             {
@@ -121,6 +133,7 @@ impl Ports {
                     }
                 }
                 if let Ok(read) = read {
+                    heard_any = true;
                     last_heard = Instant::now();
                     let _ = stream.on_data(&datagram[..read]);
                 }
@@ -132,9 +145,17 @@ impl Ports {
                         let _ = control.send_to(&request, to);
                     }
                 }
+                if let Some(rates) =
+                    inbound.maybe_sample(InboundStream(&stream).inbound_carriage_counters(), Instant::now())
+                {
+                    log_to_file(&format!(
+                        "[health] episode=network_stats detail={}",
+                        format_inbound_carriage_detail(&rates)
+                    ));
+                }
                 loop {
                     let now = clocks.now();
-                    let delay = device.delay(now);
+                    let delay = sink_delay(device.delay(now));
                     let Some(out) = stream.poll(now, clocks.estimate(), delay) else {
                         break;
                     };
@@ -297,7 +318,9 @@ fn connection(
 
 fn follow(local: IpAddr, sender: SocketAddr, clocks: Clocks) -> Result<()> {
     let socket = UdpSocket::bind((local, 0))?;
-    socket.set_read_timeout(Some(Duration::from_millis(50)))?;
+    socket.set_read_timeout(Some(
+        iopp_ap::ntp::FollowDeadline::default().deadline.budget,
+    ))?;
     let mut follower = NtpFollower::new(clocks.epoch);
     std::thread::spawn(move || {
         let mut buffer = [0u8; 128];

@@ -1,6 +1,8 @@
 //! Realtime AirPlay send loop (cidermill-airplay wire protocol).
 
-use crate::adapters::cidermill::{hap_from_cidermill, save_credentials};
+use crate::adapters::cidermill::{save_credentials, CidermillHap};
+use crate::adapters::cidermill_rtp::PushSender;
+use iopp_ap::rtp::PushReplaySource;
 use crate::audio::PCM_FRAME_SAMPLES;
 use crate::capture_hub::CaptureFanout;
 use crate::health::{record_stress_logged, HealthEpisode};
@@ -13,15 +15,15 @@ use cidermill_airplay::audio::{
     Action, AudioSendConfig, AudioSendState, RealtimeAction, RealtimeSender, Step, StreamFormat,
     StreamType, TimingMode,
 };
-use cidermill_airplay::client::PinKind;
 use cidermill_airplay::command::{MrCommand, PlaybackState};
-use cidermill_airplay::pairing::HapCredentials;
-use cidermill_airplay::session::events::EventInbox;
-use cidermill_airplay::session::events::EventMessage;
+use cidermill_airplay::session::events::{EventInbox, EventKind, EventMessage};
 use cidermill_airplay::session::EventChannel;
-use cidermill_airplay::{Auth, ControlChannel, NtpTimestamp, OsRng};
+use cidermill_airplay::{ControlChannel, NtpTimestamp, OsRng};
 use crossbeam_channel::Receiver;
+use iopp_ap::hap::HapCredential;
+use iopp_ap::hap::Pair;
 use parking_lot::Mutex;
+use std::collections::HashSet;
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
@@ -31,7 +33,7 @@ pub struct OutboundConfig<'a> {
     pub host: &'a str,
     pub port: u16,
     pub name: &'a str,
-    pub credentials: Option<HapCredentials>,
+    pub credentials: Option<HapCredential>,
     pub profile: &'a EffectiveStreamProfile,
     pub pin: Option<String>,
     /// After a disconnect, skip 1-frame warmup and flush queued capture before streaming.
@@ -117,28 +119,33 @@ pub fn run(
         .client_name(cfg.name)
         .timeout(Duration::from_secs(10))
         .connect()
-        .map_err(|e| anyhow::anyhow!("connect failed: {e}"))?;
+        .map_err(|e| {
+            anyhow::Error::new(iopp_ap::rtsp::RtspError::transient(format!(
+                "connect failed: {e}"
+            )))
+        })?;
 
-    if let Some(ref cred) = cfg.credentials {
-        channel.authenticate(Auth::Stored(cred), &mut OsRng)?;
-        on_log("Using saved auth for receiver.");
-    } else if let Some(pin) = cfg.pin.clone().or_else(|| pin_rx.try_recv().ok()) {
+    let mut rng = OsRng;
+    let mut hap = CidermillHap::new(&mut channel, &mut rng);
+
+    if let Some(pin) = cfg.pin.clone().or_else(|| pin_rx.try_recv().ok()) {
         on_log(&format!("Submitting pairing code {pin}…"));
-        let cred = channel.show_and_pair_hap(&pin, &mut OsRng)?;
-        save_credentials(cfg.host, cfg.port, &hap_from_cidermill(&cred)?)?;
-        channel.authenticate(Auth::Stored(&cred), &mut OsRng)?;
+        let saved = hap.pair_when_pin_known(&pin)?;
+        save_credentials(cfg.host, cfg.port, &saved)?;
+        hap.authenticate_saved(&saved)?;
         on_log("Pair-verify on this connection.");
+    } else if let Some(ref saved) = cfg.credentials {
+        hap.authenticate_saved(saved)?;
+        on_log("Using saved auth for receiver.");
     } else {
-        channel.show_pin(PinKind::Hap)?;
+        Pair::show_pin(&mut hap)?;
         on_log("NEED_PIN");
         on_log("Enter the 4-digit code shown on your Apple TV.");
-        let pin = pin_rx
-            .recv()
-            .map_err(|_| anyhow::anyhow!("PIN cancelled"))?;
+        let pin = wait_for_pin(pin_rx, &stop)?;
         on_log(&format!("Submitting pairing code {pin}…"));
-        let cred = channel.pair_hap(pin.trim(), &mut OsRng)?;
-        save_credentials(cfg.host, cfg.port, &hap_from_cidermill(&cred)?)?;
-        channel.authenticate(Auth::Stored(&cred), &mut OsRng)?;
+        let saved = hap.pair_with_pin(&pin)?;
+        save_credentials(cfg.host, cfg.port, &saved)?;
+        hap.authenticate_saved(&saved)?;
         on_log("Pair-verify on this connection.");
     }
 
@@ -146,8 +153,6 @@ pub fn run(
     let mut event_channel = media_session.events.take();
     let mut event_inbox = EventInbox::new();
     let _media_session = media_session;
-    on_log("READY");
-    on_log("Connected — streaming PC audio.");
 
     let local = channel.connection().local_ip();
     let data = UdpSocket::bind((local, 0))?;
@@ -162,6 +167,8 @@ pub fn run(
         &mut OsRng,
     );
     let mut state = AudioSendState::new(send_cfg);
+    on_log("READY");
+    on_log("Connected — streaming PC audio.");
     let initial_machine_extra = cfg
         .live_machine_extra
         .as_ref()
@@ -224,6 +231,7 @@ pub fn run(
     let mut last_playout_gate_log = Instant::now() - Duration::from_secs(60);
     const WARMUP_HOLD: Duration = Duration::from_secs(1);
     const PLAYOUT_WARMUP_VIRTUAL: Duration = Duration::from_millis(400);
+    let mut receiver_event_log = ReceiverEventLog::default();
 
     while !stop.load(Ordering::SeqCst) {
         if let Err(e) = service_event_channel(
@@ -231,6 +239,7 @@ pub fn run(
             &mut event_inbox,
             &mut channel,
             &metrics,
+            &mut receiver_event_log,
             &mut on_log,
         ) {
             metrics.lock().set_network_stress(true);
@@ -460,7 +469,9 @@ pub fn run(
                         &HealthEpisode::Disconnect
                             .format_line("capture stall persisted after restart"),
                     );
-                    anyhow::bail!("capture stall persisted");
+                    return Err(anyhow::Error::new(iopp_ap::wasapi::WasapiError::timeout(
+                        "capture stall persisted",
+                    )));
                 }
             }
             if class == DiagnosisClass::CaptureOverflow {
@@ -814,10 +825,19 @@ pub fn run(
         if audio_started {
             if let Some((sender, _)) = streaming.as_ref() {
                 let now_wall = Instant::now();
-                if let Some(sample) = network_tracker.maybe_sample(sender.stats().into(), now_wall)
+                if let Some(sample) = network_tracker
+                    .maybe_sample(PushSender(sender).push_replay_counters(), now_wall)
                 {
                     on_log(&NetworkStatsTracker::format_health_line(&sample));
-                    let _ = network_tracker.should_notify_tray(&sample, now_wall);
+                    if let Some(line) = NetworkStatsTracker::format_diagnostic_line(&sample) {
+                        on_log(&line);
+                    }
+                    if network_tracker
+                        .should_notify_tray(&sample, now_wall)
+                        .is_some()
+                    {
+                        on_log(&NetworkStatsTracker::format_tray_hint_line(&sample));
+                    }
                 }
             }
         }
@@ -843,6 +863,7 @@ pub fn run(
                     &mut event_inbox,
                     &mut channel,
                     &metrics,
+                    &mut receiver_event_log,
                     &mut on_log,
                 ) {
                     metrics.lock().set_network_stress(true);
@@ -851,7 +872,11 @@ pub fn run(
                 }
             }
             Action::ConnectData { data_port, .. } => {
-                data.connect((cfg.host, data_port))?;
+                data.connect((cfg.host, data_port)).map_err(|e| {
+                    anyhow::Error::new(iopp_ap::rtsp::RtspError::transient(format!(
+                        "data connect failed: {e}"
+                    )))
+                })?;
                 control.set_nonblocking(true)?;
                 state.data_connected();
             }
@@ -874,12 +899,21 @@ pub fn run(
                 }
                 on_log(&HealthEpisode::Disconnect.format_line("session finished"));
                 record_stress_logged(&mut stability, "disconnect", &mut on_log);
-                anyhow::bail!("AirPlay session ended");
+                return Err(anyhow::Error::new(iopp_ap::rtsp::RtspError::transient(
+                    "AirPlay session ended",
+                )));
             }
             Action::Failed { reason, .. } => {
                 on_log(&HealthEpisode::Disconnect.format_line(&reason));
                 record_stress_logged(&mut stability, "disconnect", &mut on_log);
-                anyhow::bail!("AirPlay failed: {reason}");
+                let kind = if reason.to_ascii_lowercase().contains("timed out")
+                    || reason.to_ascii_lowercase().contains("timeout")
+                {
+                    iopp_ap::rtsp::RtspError::timeout(format!("AirPlay failed: {reason}"))
+                } else {
+                    iopp_ap::rtsp::RtspError::transient(format!("AirPlay failed: {reason}"))
+                };
+                return Err(anyhow::Error::new(kind));
             }
             _ => {}
         }
@@ -938,6 +972,47 @@ fn playback_state_needs_resume(state: PlaybackState) -> bool {
     )
 }
 
+#[derive(Default)]
+struct ReceiverEventLog {
+    identity_logged: bool,
+    kinds: HashSet<EventKind>,
+}
+
+impl ReceiverEventLog {
+    fn on_message(&mut self, message: &EventMessage, on_log: &mut impl FnMut(&str)) {
+        match message {
+            EventMessage::UpdateInfo(_) if !self.identity_logged => {
+                self.identity_logged = true;
+                on_log(&format!(
+                    "[device] receiver_identity {}",
+                    message.summary()
+                ));
+            }
+            EventMessage::PlaybackState(state) => {
+                if playback_state_needs_resume(*state) {
+                    return;
+                }
+                if self.kinds.insert(EventKind::PlaybackState) {
+                    on_log(&format!(
+                        "[device] receiver_event kind=PlaybackState {}",
+                        message.summary()
+                    ));
+                }
+            }
+            EventMessage::UpdateInfo(_) => {}
+            _ => {
+                let kind = message.kind();
+                if self.kinds.insert(kind) {
+                    on_log(&format!(
+                        "[device] receiver_event kind={kind:?} {}",
+                        message.summary()
+                    ));
+                }
+            }
+        }
+    }
+}
+
 fn announce_media_remote_playing(channel: &mut ControlChannel) -> anyhow::Result<()> {
     for cmd in [
         MrCommand::empty_text_info(),
@@ -945,7 +1020,9 @@ fn announce_media_remote_playing(channel: &mut ControlChannel) -> anyhow::Result
     ] {
         let response = channel.session_request(cmd.request()?)?;
         if !response.is_success() {
-            anyhow::bail!("receiver status {}", response.status);
+            return Err(anyhow::Error::new(iopp_ap::rtsp::RtspError::transient(
+                format!("receiver status {}", response.status),
+            )));
         }
     }
     Ok(())
@@ -956,6 +1033,7 @@ fn service_event_channel(
     inbox: &mut EventInbox,
     control: &mut ControlChannel,
     metrics: &Arc<Mutex<StreamMetrics>>,
+    receiver_log: &mut ReceiverEventLog,
     on_log: &mut impl FnMut(&str),
 ) -> anyhow::Result<()> {
     let Some(channel) = events.as_mut() else {
@@ -967,6 +1045,7 @@ fn service_event_channel(
             Ok(bytes) => {
                 let pushed = inbox.push(&bytes);
                 for received in pushed.received() {
+                    receiver_log.on_message(received.message(), on_log);
                     if let EventMessage::PlaybackState(state) = received.message() {
                         if playback_state_needs_resume(*state) {
                             metrics.lock().set_tv_paused(true);
@@ -1015,21 +1094,42 @@ fn service_event_channel(
                             &HealthEpisode::Disconnect
                                 .format_line(&format!("event respond failed ({e:#})")),
                         );
-                        anyhow::bail!("event channel respond failed: {e:#}");
+                        return Err(anyhow::Error::new(iopp_ap::rtsp::RtspError::transient(
+                            format!("event channel respond failed: {e:#}"),
+                        )));
                     }
                 }
                 if let Some(err) = pushed.desynced() {
                     on_log(
                         &HealthEpisode::Disconnect.format_line(&format!("event desync ({err:?})")),
                     );
-                    anyhow::bail!("event channel desynced");
+                    return Err(anyhow::Error::new(iopp_ap::hap::HapError::integrity(
+                        "event channel desynced",
+                    )));
                 }
             }
             Err(e) => {
                 on_log(&HealthEpisode::Disconnect.format_line(&format!("event poll ({e:#})")));
-                anyhow::bail!("event channel poll failed: {e:#}");
+                return Err(anyhow::Error::new(iopp_ap::rtsp::RtspError::transient(
+                    format!("event channel poll failed: {e:#}"),
+                )));
             }
         }
     }
     Ok(())
+}
+
+fn wait_for_pin(pin_rx: &Receiver<String>, stop: &AtomicBool) -> anyhow::Result<String> {
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            anyhow::bail!("PIN cancelled");
+        }
+        match pin_rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(pin) => return Ok(pin),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                anyhow::bail!("PIN cancelled");
+            }
+        }
+    }
 }

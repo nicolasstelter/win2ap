@@ -1,7 +1,7 @@
 //! WASAPI shared-mode render sink for AirPlay receive playout.
 
 use crate::adapters::wasapi::HostRenderSession;
-use cidermill_airplay::receiver::SinkDelay;
+use crate::audio::playout::QueueDelay;
 use std::time::Duration;
 
 const DEVICE_LATENCY: Duration = Duration::from_millis(30);
@@ -26,11 +26,11 @@ impl WasapiPcmSink {
         })
     }
 
-    pub fn delay(&self, now: Duration) -> SinkDelay {
+    pub fn delay(&self, now: Duration) -> QueueDelay {
         let queued = self
             .play_end
             .map_or(Duration::ZERO, |end| end.saturating_sub(now));
-        SinkDelay::Known(queued + DEVICE_LATENCY)
+        QueueDelay::known_queued_plus_device_latency(queued, DEVICE_LATENCY)
     }
 
     pub fn flush(&mut self) {

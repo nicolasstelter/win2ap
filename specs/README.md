@@ -10,3 +10,6 @@ When validating today:
 **iPhone-like auto-streaming** (calibration + comparative acceptance): [`006-iphone-like-auto-stream/quickstart.md`](006-iphone-like-auto-stream/quickstart.md) and [`006-iphone-like-auto-stream/contracts/stability-benchmark.md`](006-iphone-like-auto-stream/contracts/stability-benchmark.md).
 
 Older specs `001-*` / `002-*` remain historical; new validation should trace to **`006-*`** where they overlap.
+
+**Integration stack governance** (layer ownership, orchestration purity, CI boundaries):
+[`012-integration-stack/quickstart.md`](012-integration-stack/quickstart.md).

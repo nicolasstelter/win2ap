@@ -25,7 +25,7 @@ flowchart LR
     subgraph Kits["iopp_ap (path dep)"]
         W["wasapi frame size"]
         A["alac::Encode"]
-        H["hap::Verify"]
+        H["hap trust contracts"]
         R["rtsp / rtp / ntp traits"]
         M["mDNS kit surface"]
     end
@@ -40,9 +40,24 @@ flowchart LR
 
 | Layer | Location | Responsibility |
 |-------|----------|----------------|
-| **Kits** | `iopp_ap` | Stable traits, frame sizes, error taxonomy, tests against contracts |
+| **Kits** | `iopp_ap` | Stable traits, frame sizes, shared error/recovery/deadline/backoff contracts, kit-owned concrete types, tests against contracts |
 | **Adapters** | `win2ap-core::adapters` | Map kit traits onto WASAPI, `alac` crate, `mdns-sd`, UDP RTP, host clock, and cidermill session/encode APIs |
 | **Product** | `session`, `sender`, `capture_hub`, … | Capture once, fan out, per-speaker workers, health, settings |
+
+Governance for role ownership: [`.specify/memory/constitution.md`](../.specify/memory/constitution.md) v1.0.2 and feature [`012-integration-stack`](../specs/012-integration-stack/quickstart.md).
+
+### Adapter facades (orchestration entry points)
+
+Orchestration calls **narrow adapter APIs**; it does not import the wire stack or deep adapter modules.
+
+| Facade | Module | Used by |
+|--------|--------|---------|
+| Send error classification | `adapters::cidermill::classify_send_error` | `session` (speaker workers) |
+| Outbound stream | `adapters::cidermill_outbound::run` + `OutboundConfig` with contract credentials | `sender::AirPlaySender` |
+| Inbound receive | `adapters::cidermill_inbound::InboundReceiveRuntime` | `receive::ReceiveService` |
+| Playout delay | `audio::playout::QueueDelay` → mapped to wire sink in `cidermill_inbound::host` | receive playout thread |
+
+**CI**: `scripts/check-integration-boundaries.sh` (or `cargo test -p win2ap-core --test integration_stack_boundary`) asserts orchestration sources do not `use` the wire-stack crate.
 
 Single-receiver streaming is implemented as **`start_multi` with one target**; there is no separate legacy send path.
 
@@ -114,7 +129,7 @@ flowchart TB
     Upd --> U
 ```
 
-**Outbound path (today):** the shell asks `StreamSession` to stream to one or more **speakers** (`StreamTarget`). Session starts a single **capture** (VB-Cable virtual output or direct loopback), pumps frames through **CaptureFanout**, and runs one **sender worker** per active speaker. Each worker applies the resolved **profile**, maintains a PCM **stash** ( **`iopp_ap::wasapi`** frame size), encodes **ALAC** via **`adapters::cidermill`**, and writes via **cidermill-airplay** `RealtimeSender`. Health lines and session summaries go to **stream.log** (and selected lines to the tray).
+**Outbound path (today):** the shell asks `StreamSession` to stream to one or more **speakers** (`StreamTarget`). Session starts a single **capture** (VB-Cable virtual output or direct loopback), pumps frames through **CaptureFanout**, and runs one **sender worker** per active speaker. Each worker applies the resolved **profile**, maintains a PCM **stash** ( **`iopp_ap::wasapi`** frame size), encodes **ALAC** via **`adapters::cidermill`**, and writes via **cidermill-airplay** `RealtimeSender`. Push-path **network_stats** samples `iopp_ap::rtp` carriage via **`adapters::cidermill_rtp`**. Health lines and session summaries go to **stream.log** (and selected lines to the tray).
 
 **Inbound receive:** `receive` module and [`010-airplay-receive`](../specs/010-airplay-receive/spec.md) describe PC-as-receiver mode (`outbound_blocked_reason` when receive is active). Default policy: not concurrent with outbound send.
 
@@ -189,7 +204,8 @@ Speaker identity is stable (`speaker_id` from `host:port`, see `speaker::speaker
 |--------|---------------------|---------|
 | `wasapi` | Kit capture source hooks | Windows WASAPI / `wasapi` crate |
 | `alac` | `iopp_ap::alac::Encode` | `alac` crate encoder used where kit tests expect it |
-| `cidermill` | HAP parse, `Encode`, RTSP session phase, cred I/O | **cidermill-airplay** |
+| `cidermill` | HAP `Pair`/`Verify`, `Encode`, RTSP session phase, cred I/O | **cidermill-airplay** |
+| `cidermill_rtp` | `PushReplaySource` / `InboundCarriageSource` over cidermill stats → `iopp_ap::rtp` | **cidermill-airplay** |
 | `cidermill_outbound` | Realtime send (control channel, RTP, events) | **cidermill-airplay** |
 | `cidermill_inbound` | Receiver host, identity, paired senders, advertise | **cidermill-airplay** + `adapters/mdns` |
 | `mdns` | Kit mDNS browse surface | `mdns-sd` |

@@ -5,13 +5,14 @@ use crate::discovery::{self, RaopReceiver};
 use crate::health::{HealthCounters, HealthEpisode};
 use crate::paths::AppPaths;
 use crate::profile::{EffectiveStreamProfile, StreamProfileOverrides, StreamingProfileResolver};
-use crate::sender::{load_credentials, AirPlaySender, SenderConfig};
+use crate::sender::{clear_credentials, load_credentials, AirPlaySender, SenderConfig};
 use crate::settings::AppSettings;
-use crate::speaker::{log_speaker_tag, speaker_id, SPEAKER_MAX_RECONNECT_ATTEMPTS};
+use crate::speaker::{log_output_tag, speaker_id, SPEAKER_MAX_RECONNECT_ATTEMPTS};
 use crate::stability::StabilityController;
 use crate::stream_metrics::StreamMetrics;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use iopp_ap::hap::HapCredential;
+use iopp_ap::{ClassifiedError, RecoveryAction, RecoveryMachine, RecoveryPolicy};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -125,14 +126,14 @@ impl StreamSession {
         }
     }
 
-    fn emit_log_speaker(&self, speaker_name: &str, line: &str) {
-        let tagged = log_speaker_tag(speaker_name, line);
+    fn emit_log_output(&self, output_name: &str, line: &str) {
+        let tagged = log_output_tag(output_name, line);
         self.emit_log(&tagged);
     }
 
     fn emit_log(&self, line: &str) {
         self.push_log_line(line);
-        if line == "READY" || line.contains("Connected — streaming") {
+        if line.contains("READY") || line.contains("Connected — streaming") {
             *self.inner.phase.lock() = StreamPhase::Streaming;
             // `airplay_reconnect` recovered is logged from the sender once audio playout resumes.
             let _ = self
@@ -145,6 +146,7 @@ impl StreamSession {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         &self,
         host: String,
@@ -181,6 +183,7 @@ impl StreamSession {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_multi(
         &self,
         targets: Vec<StreamTarget>,
@@ -207,6 +210,9 @@ impl StreamSession {
                 settings.max_concurrent_speakers_usize()
             );
         }
+
+        let mut route_log = |line: &str| self.emit_log(line);
+        crate::atv_route::apply_before_stream(settings, &targets, &mut route_log)?;
 
         self.inner.stop.store(false, Ordering::SeqCst);
         let sid = format!("{:08x}", rand::random::<u32>());
@@ -246,7 +252,7 @@ impl StreamSession {
             self.emit_log("[health] episode=capture_hub_start detail=shared_capture");
         }
         for t in &targets {
-            self.emit_log_speaker(&t.name, &t.profile.summary_line());
+            self.emit_log_output(&t.name, &t.profile.summary_line());
         }
         self.emit_log(&format!(
             "Stability calibration: extra_prebuffer_frames={machine_extra} (persisted)"
@@ -254,14 +260,14 @@ impl StreamSession {
 
         for t in &targets {
             warn_if_missing_txt(&t.host, t.port, discovery_hint, |m| {
-                self.emit_log_speaker(&t.name, m);
+                self.emit_log_output(&t.name, m);
             });
         }
 
         let capture_source = resolve_capture_source(
             use_virtual_output,
             render_device_id.as_deref(),
-            &mut *self.inner.saved_default.lock(),
+            &mut self.inner.saved_default.lock(),
             |m| self.emit_log(m),
         )?;
 
@@ -317,9 +323,9 @@ impl StreamSession {
 
             let creds = load_credentials(&target.host, target.port);
             if creds.is_some() {
-                self.emit_log_speaker(&target.name, "Using saved pairing.");
+                self.emit_log_output(&target.name, "Using saved pairing.");
             }
-            self.emit_log_speaker(&target.name, "Opening AirPlay session…");
+            self.emit_log_output(&target.name, "Opening AirPlay session…");
 
             let (_speaker_health_tx, speaker_health_rx) = bounded::<String>(8);
 
@@ -359,8 +365,10 @@ impl StreamSession {
         if let Some(tx) = self.inner.pin_txs.lock().get(speaker_id) {
             tx.send(pin)?;
             self.emit_log(&format!("Sent pairing code for speaker {speaker_id}."));
+            Ok(())
+        } else {
+            anyhow::bail!("No pairing wait for speaker {speaker_id}.");
         }
-        Ok(())
     }
 
     pub fn stop(&self) -> anyhow::Result<()> {
@@ -370,6 +378,7 @@ impl StreamSession {
         *self.inner.phase.lock() = StreamPhase::Stopping;
         self.inner.worker_generation.fetch_add(1, Ordering::SeqCst);
         self.inner.stop.store(true, Ordering::SeqCst);
+        self.inner.pin_txs.lock().clear();
         let had_fanout = self.inner.fanout.lock().is_some();
         let handles: Vec<_> = self.inner.workers.lock().drain(..).collect();
         for h in handles {
@@ -379,7 +388,6 @@ impl StreamSession {
             self.emit_log("[health] episode=capture_hub_stop detail=shared_capture");
         }
         *self.inner.fanout.lock() = None;
-        self.inner.pin_txs.lock().clear();
         let settings = AppSettings::load();
         self.write_session_summary(&settings);
         *self.inner.live_machine_extra.lock() = None;
@@ -490,6 +498,7 @@ impl Default for StreamSession {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_speaker_worker(
     inner: Arc<SessionInner>,
     log_session: StreamSession,
@@ -511,7 +520,6 @@ fn spawn_speaker_worker(
     let profile_c = target.profile.clone();
     let metrics_worker = Arc::new(Mutex::new(StreamMetrics::default()));
     let reconnect_flag = Arc::new(AtomicBool::new(false));
-    let speaker_played = Arc::new(AtomicBool::new(false));
     let _worker_gen = inner.worker_generation.fetch_add(1, Ordering::SeqCst) + 1;
 
     std::thread::spawn(move || {
@@ -520,16 +528,33 @@ fn spawn_speaker_worker(
             live_extra.load(Ordering::Relaxed),
             use_virtual_output,
         )));
+        let recovery = Arc::new(parking_lot::Mutex::new(RecoveryMachine::new(
+            RecoveryPolicy {
+                max_attempts: SPEAKER_MAX_RECONNECT_ATTEMPTS + 1,
+                max_elapsed: Duration::from_secs(120),
+                retry_delay: Duration::from_millis(750),
+                wait_delay: Duration::from_secs(1),
+                delay_cap: Duration::from_secs(8),
+            },
+        )));
+        let recovery_started = Arc::new(parking_lot::Mutex::new(Instant::now()));
+        let recovering = Arc::new(AtomicBool::new(false));
+        let reached_ready = Arc::new(AtomicBool::new(false));
+        let mut pending_pin: Option<String> = None;
         loop {
             if stop_flag.load(Ordering::SeqCst) {
                 break;
             }
+            reached_ready.store(false, Ordering::SeqCst);
             let after_reconnect = reconnect_flag.load(Ordering::SeqCst);
             let log_name = speaker_name.clone();
             let log_sess = log_session.clone();
             let reconnect_cb = Arc::clone(&reconnect_flag);
-            let played_cb = Arc::clone(&speaker_played);
             let stability_cb = Arc::clone(&stability);
+            let recovery_cb = Arc::clone(&recovery);
+            let recovery_started_cb = Arc::clone(&recovery_started);
+            let recovering_cb = Arc::clone(&recovering);
+            let reached_ready_cb = Arc::clone(&reached_ready);
             let result = AirPlaySender::run(
                 SenderConfig {
                     host: &host_c,
@@ -537,7 +562,7 @@ fn spawn_speaker_worker(
                     name: "win2ap",
                     credentials: creds.clone(),
                     profile: &profile_c,
-                    pin: None,
+                    pin: pending_pin.clone(),
                     after_reconnect,
                     machine_extra_prebuffer: live_extra.load(Ordering::Relaxed),
                     live_machine_extra: Some(Arc::clone(&live_extra)),
@@ -552,14 +577,15 @@ fn spawn_speaker_worker(
                 &pin_rx,
                 Arc::clone(&stop_flag),
                 move |line| {
-                    if line == "READY" || line.contains("Connected — streaming") {
-                        played_cb.store(true, Ordering::SeqCst);
-                    }
-                    if line == "READY" && reconnect_cb.load(Ordering::SeqCst) {
+                    if line == "READY" {
+                        reached_ready_cb.store(true, Ordering::SeqCst);
                         stability_cb.lock().reset_reconnect();
+                        recovery_cb.lock().reset();
+                        *recovery_started_cb.lock() = Instant::now();
+                        recovering_cb.store(false, Ordering::SeqCst);
                         reconnect_cb.store(false, Ordering::SeqCst);
                     }
-                    log_sess.emit_log_speaker(&log_name, &line);
+                    log_sess.emit_log_output(&log_name, line);
                 },
             );
             match result {
@@ -568,42 +594,125 @@ fn spawn_speaker_worker(
                     if stop_flag.load(Ordering::SeqCst) {
                         break;
                     }
-                    if !speaker_played.load(Ordering::SeqCst) {
-                        log_session.emit_log_speaker(&speaker_name, &format!("Error: {e:#}"));
-                        break;
+                    if reached_ready.load(Ordering::SeqCst) {
+                        pending_pin = None;
+                        refresh_auth_for_retry(&mut creds, &pending_pin, &host_c, port);
                     }
+                    let classified = classify_send_error(&e);
+                    log_session.emit_log_output(
+                        &speaker_name,
+                        &format!(
+                            "Connect failed: {e:#} kind={} recovery={}",
+                            classified.kind.as_str(),
+                            classified.recovery().as_str()
+                        ),
+                    );
                     reconnect_flag.store(true, Ordering::SeqCst);
                     inner
                         .reconnect_recover_pending
                         .store(true, Ordering::SeqCst);
-                    let attempt = stability.lock().next_reconnect_attempt();
-                    if attempt > SPEAKER_MAX_RECONNECT_ATTEMPTS {
-                        log_session.emit_log_speaker(
-                            &speaker_name,
-                            &HealthEpisode::GiveUp.format_line(&format!("{e:#}")),
-                        );
-                        log_session.emit_log_speaker(
-                            &speaker_name,
-                            "[health] episode=speaker_gave_up detail=reconnect_budget",
-                        );
-                        break;
+                    if !recovering.load(Ordering::SeqCst) {
+                        recovery.lock().reset();
+                        *recovery_started.lock() = Instant::now();
+                        recovering.store(true, Ordering::SeqCst);
                     }
-                    creds = load_credentials(&host_c, port).or(creds);
-                    let delay = stability.lock().reconnect_delay_ms();
-                    log_session.emit_log_speaker(
-                        &speaker_name,
-                        &format!(
-                            "[health] episode=speaker_reconnect_scheduled detail=attempt {attempt} delay_ms={delay}"
-                        ),
-                    );
-                    let _ = stability.lock().record_stress("reconnecting");
-                    while pcm_rx.try_recv().is_ok() {}
-                    std::thread::sleep(Duration::from_millis(delay));
+                    let attempt = stability.lock().next_reconnect_attempt();
+                    let elapsed = recovery_started.lock().elapsed();
+                    let action = recovery.lock().on_failure(&classified, elapsed);
+                    match action {
+                        RecoveryAction::Delay { duration } => {
+                            let delay = duration.as_millis() as u64;
+                            log_session.emit_log_output(
+                                &speaker_name,
+                                &format!(
+                                    "[health] episode=speaker_reconnect_scheduled detail=attempt {attempt} delay_ms={delay} kind={}",
+                                    classified.kind.as_str()
+                                ),
+                            );
+                            let _ = stability.lock().record_stress("reconnecting");
+                            refresh_auth_for_retry(&mut creds, &pending_pin, &host_c, port);
+                            while pcm_rx.try_recv().is_ok() {}
+                            if !sleep_interruptible(duration, &stop_flag) {
+                                break;
+                            }
+                            if matches!(
+                                recovery.lock().on_delay_elapsed(),
+                                RecoveryAction::Stop { .. }
+                            ) {
+                                break;
+                            }
+                        }
+                        RecoveryAction::Retry => {
+                            refresh_auth_for_retry(&mut creds, &pending_pin, &host_c, port);
+                            while pcm_rx.try_recv().is_ok() {}
+                        }
+                        RecoveryAction::Pair | RecoveryAction::Authenticate => {
+                            log_session.emit_log_output(&speaker_name, "NEED_PIN");
+                            log_session.emit_log_output(
+                                &speaker_name,
+                                "Enter the 4-digit code shown on your Apple TV.",
+                            );
+                            match wait_for_pin(&pin_rx, &stop_flag) {
+                                Some(pin) => {
+                                    clear_credentials(&host_c, port);
+                                    pending_pin = Some(pin);
+                                    creds = None;
+                                    let _ = recovery.lock().on_action_ok();
+                                    while pcm_rx.try_recv().is_ok() {}
+                                }
+                                None => {
+                                    log_session.emit_log_output(
+                                        &speaker_name,
+                                        &HealthEpisode::GiveUp.format_line("PIN cancelled"),
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                        RecoveryAction::Rekey | RecoveryAction::FreeCapacity => {
+                            refresh_auth_for_retry(&mut creds, &pending_pin, &host_c, port);
+                            let _ = recovery.lock().on_action_ok();
+                            while pcm_rx.try_recv().is_ok() {}
+                        }
+                        RecoveryAction::Reset => {
+                            refresh_auth_for_retry(&mut creds, &pending_pin, &host_c, port);
+                            if !sleep_interruptible(Duration::from_secs(1), &stop_flag) {
+                                break;
+                            }
+                            let _ = recovery.lock().on_action_ok();
+                            while pcm_rx.try_recv().is_ok() {}
+                        }
+                        RecoveryAction::FixInput
+                        | RecoveryAction::Stop { .. }
+                        | RecoveryAction::Recovered => {
+                            log_session.emit_log_output(
+                                &speaker_name,
+                                &format!(
+                                    "Error: {e:#} kind={} recovery={}",
+                                    classified.kind.as_str(),
+                                    classified.recovery().as_str()
+                                ),
+                            );
+                            log_session.emit_log_output(
+                                &speaker_name,
+                                &HealthEpisode::GiveUp.format_line(&format!("{e:#}")),
+                            );
+                            log_session.emit_log_output(
+                                &speaker_name,
+                                &format!(
+                                    "[health] episode=speaker_gave_up detail={} kind={}",
+                                    action.as_str(),
+                                    classified.kind.as_str()
+                                ),
+                            );
+                            break;
+                        }
+                    }
                 }
             }
         }
         capture_fanout.unregister(&speaker_id);
-        log_session.emit_log_speaker(
+        log_session.emit_log_output(
             &speaker_name,
             "[health] episode=speaker_leave detail=worker_exit",
         );
@@ -705,6 +814,52 @@ fn local_time_hms() -> Option<String> {
 #[cfg(not(windows))]
 fn local_time_hms() -> Option<String> {
     None
+}
+
+fn refresh_auth_for_retry(
+    creds: &mut Option<HapCredential>,
+    pending_pin: &Option<String>,
+    host: &str,
+    port: u16,
+) {
+    if pending_pin.is_some() {
+        return;
+    }
+    if let Some(saved) = load_credentials(host, port) {
+        *creds = Some(saved);
+    }
+}
+
+fn sleep_interruptible(duration: Duration, stop_flag: &AtomicBool) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < duration {
+        if stop_flag.load(Ordering::SeqCst) {
+            return false;
+        }
+        let remaining = duration.saturating_sub(started.elapsed());
+        std::thread::sleep(remaining.min(Duration::from_millis(200)));
+    }
+    !stop_flag.load(Ordering::SeqCst)
+}
+
+fn wait_for_pin(
+    pin_rx: &crossbeam_channel::Receiver<String>,
+    stop_flag: &AtomicBool,
+) -> Option<String> {
+    loop {
+        if stop_flag.load(Ordering::SeqCst) {
+            return None;
+        }
+        match pin_rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(pin) => return Some(pin),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+fn classify_send_error(err: &anyhow::Error) -> ClassifiedError {
+    crate::adapters::cidermill::classify_send_error(err)
 }
 
 pub async fn discover_receivers() -> anyhow::Result<Vec<RaopReceiver>> {

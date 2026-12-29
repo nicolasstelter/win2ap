@@ -1,4 +1,5 @@
 pub mod adapters;
+pub mod atv_route;
 pub mod audio;
 pub mod calibration;
 pub mod capture_hub;
@@ -19,7 +20,6 @@ pub mod stream_metrics;
 pub mod updater;
 
 pub use adapters::alac::AlacCodec;
-pub use adapters::cidermill::{CidermillAlac, CidermillSession};
 pub use adapters::ntp::HostClock;
 pub use adapters::rtp::UdpCarriage;
 pub use audio::devices::list_render_devices;

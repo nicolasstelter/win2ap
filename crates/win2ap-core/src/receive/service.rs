@@ -1,6 +1,5 @@
 use crate::adapters::cidermill_inbound::{
-    default_display_name, load_or_create_identity, register_mdns, serve_forever, HostOptions,
-    MdnsRegistrar, PairedSenderStore,
+    InboundMdnsRegistrar, InboundReceiveRuntime, ReceiveHostOptions,
 };
 use crate::session::log_to_file;
 use crate::settings::AppSettings;
@@ -39,9 +38,9 @@ pub struct ReceiveService {
 struct ReceiveInner {
     stop: Arc<AtomicBool>,
     worker: Mutex<Option<JoinHandle<()>>>,
-    mdns: Mutex<Option<MdnsRegistrar>>,
+    mdns: Mutex<Option<InboundMdnsRegistrar>>,
     status: Mutex<ReceiveStatus>,
-    controllers: PairedSenderStore,
+    runtime: InboundReceiveRuntime,
 }
 
 impl ReceiveService {
@@ -52,7 +51,7 @@ impl ReceiveService {
                 worker: Mutex::new(None),
                 mdns: Mutex::new(None),
                 status: Mutex::new(ReceiveStatus::default()),
-                controllers: PairedSenderStore::load(),
+                runtime: InboundReceiveRuntime::new(),
             }),
         }
     }
@@ -71,13 +70,12 @@ impl ReceiveService {
             .display_name
             .clone()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(default_display_name);
+            .unwrap_or_else(InboundReceiveRuntime::default_display_name);
         let port = receive.listen_port.max(1);
-        let identity = load_or_create_identity(&display_name)?;
-        let controllers = self.inner.controllers.clone();
+        let identity = InboundReceiveRuntime::load_identity(&display_name)?;
         let listener = TcpListener::bind(("0.0.0.0", port))?;
         let actual_port = listener.local_addr()?.port();
-        let mdns_reg = register_mdns(&identity, actual_port, &controllers)?;
+        let mdns_reg = self.inner.runtime.register_mdns(&identity, actual_port)?;
         *self.inner.mdns.lock() = Some(mdns_reg);
         log_to_file(&format!(
             "[receive] listening as \"{display_name}\" on port {actual_port}"
@@ -92,12 +90,13 @@ impl ReceiveService {
         }
         let stop = Arc::clone(&self.inner.stop);
         stop.store(false, Ordering::SeqCst);
-        let options = HostOptions {
+        let options = ReceiveHostOptions {
             output_device_id: receive.output_device_id.clone(),
         };
-        let handle = std::thread::spawn(move || {
-            serve_forever(listener, identity, actual_port, controllers, options, stop);
-        });
+        let handle = self
+            .inner
+            .runtime
+            .spawn_host(listener, identity, actual_port, options, stop);
         *self.inner.worker.lock() = Some(handle);
         Ok(())
     }
@@ -120,7 +119,7 @@ impl ReceiveService {
     }
 
     pub fn clear_pairings(&self) -> anyhow::Result<()> {
-        self.inner.controllers.clear_all()?;
+        self.inner.runtime.clear_pairings()?;
         log_to_file("[receive] cleared paired senders");
         Ok(())
     }
