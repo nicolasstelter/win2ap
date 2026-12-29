@@ -34,7 +34,7 @@ pub fn run_main(args: &[String]) -> i32 {
     let draft = AppSettings::load();
     let options = super::native::options(
         egui::ViewportBuilder::default()
-            .with_inner_size([440.0, 520.0])
+            .with_inner_size([440.0, 560.0])
             .with_taskbar(true),
     );
 
@@ -157,6 +157,7 @@ impl eframe::App for SettingsApp {
         let cable_ok = self.cable_ok.unwrap_or(false);
         let devices = self.devices.clone().unwrap_or_default();
         egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Streaming");
             ui.horizontal(|ui| {
                 ui.label("Quality preset");
@@ -277,6 +278,41 @@ impl eframe::App for SettingsApp {
             }
 
             ui.separator();
+            ui.heading("About");
+            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+            ui.label(
+                egui::RichText::new(
+                    "Independent open-source app; not affiliated with Apple. \
+                     AirPlay and Apple product names are trademarks of Apple Inc.",
+                )
+                .small()
+                .weak(),
+            );
+            let install_dir = install_dir();
+            ui.horizontal(|ui| {
+                if ui.link("Source on GitHub").clicked() {
+                    let url = format!(
+                        "https://github.com/nicolasstelter/win2ap/releases/tag/v{}",
+                        env!("CARGO_PKG_VERSION")
+                    );
+                    let _ = open::that(url);
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.small_button("NOTICE").clicked() {
+                    let _ = open::that(install_dir.join("NOTICE"));
+                }
+                if ui.small_button("Source offer").clicked() {
+                    let _ = open::that(install_dir.join("SOURCE_OFFER.txt"));
+                }
+                if install_dir.join("GPL-3.0.txt").is_file() {
+                    if ui.small_button("GPL-3.0").clicked() {
+                        let _ = open::that(install_dir.join("GPL-3.0.txt"));
+                    }
+                }
+            });
+
+            ui.separator();
             ui.heading("Diagnostics");
             if ui.button("Open stream log").clicked() {
                 let _ = open::that(AppPaths::log_file());
@@ -311,8 +347,16 @@ impl eframe::App for SettingsApp {
                     self.finish(ctx, None);
                 }
             });
+            });
         });
     }
+}
+
+fn install_dir() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::PathBuf::from))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
 fn preset_label(id: &str) -> &'static str {

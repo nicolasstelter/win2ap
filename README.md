@@ -82,4 +82,6 @@ Integration-style tests live under `crates/win2ap-core/tests/` (profile resolver
 
 ## License
 
-[MIT](LICENSE) for win2ap application code. The AirPlay sender crate **cidermill-airplay** is GPL-family; see [NOTICE](NOTICE) for the full third-party list.
+[MIT](LICENSE) for win2ap application code. Release binaries also incorporate **cidermill-airplay** (GPL-3.0-or-later); see [NOTICE](NOTICE) and installer `SOURCE_OFFER.txt` for attribution and corresponding source.
+
+AirPlay, Apple TV, and HomePod are trademarks of Apple Inc. win2ap is not affiliated with Apple.

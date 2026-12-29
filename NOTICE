@@ -8,9 +8,14 @@ Rust runtime (see `Cargo.lock`)
 -------------------------------
 
 cidermill-airplay
-  License: GPL (see crate metadata)
-  Source: https://crates.io/crates/cidermill-airplay
+  License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+  Upstream: https://crates.io/crates/cidermill-airplay
   Used for: AirPlay 2 HAP pairing and ALAC realtime streaming.
+
+Distributed win2ap binaries link this library. Under the GPL, recipients of the
+binary may obtain corresponding source used to build that release from the
+project’s GitHub Releases page (tag matching the installed version) or from
+SOURCE_OFFER.txt and GPL-3.0.txt in the install folder when shipped with the installer build.
 
 Key transitive crates include (non-exhaustive): wasapi, mdns-sd, alac, rubato,
 ring / crypto crates, egui/eframe/winit/tray-icon for the Windows UI.
@@ -23,8 +28,16 @@ setup-firewall.ps1 — MIT-style project script (see repo LICENSE).
 VB-Audio Virtual Cable — third-party driver; not bundled. Users install from
 https://vb-audio.com/Cable/
 
+Trademarks
+----------
+
+AirPlay, Apple TV, HomePod, and other Apple product names are trademarks of
+Apple Inc. win2ap is an independent open-source project and is not affiliated
+with, endorsed by, or sponsored by Apple Inc.
+
 Disclaimer
 ----------
 
-This notice is for attribution and convenience only. For redistribution,
-consult LICENSE, this file, and the license of each dependency in Cargo.lock.
+This notice is for attribution and convenience only; it is not legal advice.
+For redistribution, consult LICENSE, this file, SOURCE_OFFER.txt (installer
+builds), and the license of each dependency in Cargo.lock.
