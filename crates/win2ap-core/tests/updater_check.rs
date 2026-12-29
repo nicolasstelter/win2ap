@@ -48,7 +48,10 @@ fn newer_manifest_marks_update_available() {
         assert_eq!(result.status, UpdateCheckStatus::UpdateAvailable);
         assert_eq!(settings.update_offered_version.as_deref(), Some("99.0.0"));
         assert_eq!(settings.update_failure_streak, 0);
-        assert_eq!(settings.update_last_status, Some(UpdateCheckStatus::UpdateAvailable));
+        assert_eq!(
+            settings.update_last_status,
+            Some(UpdateCheckStatus::UpdateAvailable)
+        );
         assert!(update_check_result_display(&result).contains("99.0.0"));
     });
 }

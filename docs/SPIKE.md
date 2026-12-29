@@ -1,10 +1,14 @@
 # AirPlay 2 spike (`ap2_spike`)
 
-## Crate
+## Stack
 
-**cidermill-airplay** 0.11 (in-process HAP pairing + ALAC realtime send).
+| Layer | Crate / location | Role |
+|-------|------------------|------|
+| **Protocol (wire)** | **cidermill-airplay** 0.11.0 (crates.io) | HAP pairing, RTSP session, `RealtimeSender`, receiver host; GPL in release binary |
+| **Integration contracts** | **`iopp_ap`** (path: `../../coding/iopp/packages/iopp_ap`) | WASAPI frame size, ALAC/HAP/RTSP/RTP/NTP/mDNS kit traits; win2ap **`adapters/`** implement traits and call cidermill where needed |
+| **Product** | **win2ap-core** `sender.rs`, `StreamSession`, `CaptureFanout` | Capture, profiles, health, multi-speaker fanout gating |
 
-**Decision: GO** for win2ap after one-time re-pair (legacy Node pairings are not byte-compatible with cidermill storage).
+**Decision: GO** for cidermill on the wire, with **iopp** as the stable integration surface for kits and tests (`adapters::cidermill`, `adapters::wasapi`, …). Re-pair once after legacy Node pairings (not byte-compatible with cidermill storage).
 
 ## Run
 
@@ -23,6 +27,8 @@ Pairing path: HAP `show_pin` / `pair_hap` (same as main app). Rust stores only:
 { "credentials": "<HapCredentials::to_storage_string()>" }
 ```
 
+`parse_stored_credentials` also accepts the same string through **`iopp_ap::hap::HapCredential`** (via `adapters::cidermill::parse_hap_credential`).
+
 ## Go / no-go checklist
 
 | Step | Expected | 2026-12-28 (Heimkino @ 192.168.178.117) |
@@ -39,6 +45,7 @@ Pairing path: HAP `show_pin` / `pair_hap` (same as main app). Rust stores only:
 
 - Receiver: **Heimkino** (192.168.178.117:7000)
 - PC: win2ap Rust `target/release/win2ap.exe` / `cargo run -p win2ap`
+- **iopp** repo expected at `C:\Users\info\dev\coding\iopp` (path dependency in root `Cargo.toml`)
 - Legacy pairing had Node fields (`pairing_id`, `seed`, `private_key`); migration strips label prefix but **cannot** map keys → use tray or `ap2_spike --pin`.
 
 ### Blockers

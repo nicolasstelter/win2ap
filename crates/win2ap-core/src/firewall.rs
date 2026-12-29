@@ -45,13 +45,7 @@ pub fn receiver_has_inbound_rule(host: &str) -> bool {
         "if (Get-NetFirewallRule -DisplayName '{ps_name}' -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}"
     );
     let Ok(status) = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &cmd,
-        ])
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &cmd])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -106,13 +100,7 @@ fn firewall_rule_exists(name: &str) -> bool {
         "if (Get-NetFirewallRule -DisplayName '{ps_name}' -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}"
     );
     let Ok(status) = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &cmd,
-        ])
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &cmd])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -167,10 +155,7 @@ mod tests {
 
     #[test]
     fn rule_display_name_legacy_differs() {
-        assert_ne!(
-            rule_display_name("10.0.0.1").as_str(),
-            LEGACY_RULE_NAME
-        );
+        assert_ne!(rule_display_name("10.0.0.1").as_str(), LEGACY_RULE_NAME);
     }
 
     #[test]

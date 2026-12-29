@@ -96,14 +96,14 @@ impl Ports {
         let sr = setup.format.sample_rate;
         let ch = setup.format.channels;
         std::thread::spawn(move || {
-            let mut device = match WasapiPcmSink::open(open_opts.output_device_id.as_deref(), sr, ch)
-            {
-                Ok(d) => d,
-                Err(e) => {
-                    log_to_file(&format!("{LOG_PREFIX} audio output failed: {e:#}"));
-                    return;
-                }
-            };
+            let mut device =
+                match WasapiPcmSink::open(open_opts.output_device_id.as_deref(), sr, ch) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        log_to_file(&format!("{LOG_PREFIX} audio output failed: {e:#}"));
+                        return;
+                    }
+                };
             let mut datagram = [0u8; 2048];
             let mut last_heard = Instant::now();
             'stream: while last_heard.elapsed() < Duration::from_secs(3)
@@ -224,10 +224,7 @@ fn connection(
     stop_listener: Arc<AtomicBool>,
 ) -> Result<()> {
     let peer = stream.peer_addr()?;
-    log_to_file(&format!(
-        "{LOG_PREFIX} sender connected from {}",
-        peer.ip()
-    ));
+    log_to_file(&format!("{LOG_PREFIX} sender connected from {}", peer.ip()));
     let local = stream.local_addr()?.ip();
     let mut receiver = ReceiverConnection::new(config, local, Box::new(OsRng));
     receiver.set_peer_ip(peer.ip());
@@ -269,11 +266,7 @@ fn connection(
                     timing: SessionTiming::Ntp { port },
                     ..
                 } if port != 0 => {
-                    follow(
-                        local,
-                        SocketAddr::new(peer.ip(), port),
-                        clocks.clone(),
-                    )?;
+                    follow(local, SocketAddr::new(peer.ip(), port), clocks.clone())?;
                 }
                 ReceiverEvent::AudioStream(setup) => {
                     ports.play(

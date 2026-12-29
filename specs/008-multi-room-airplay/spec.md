@@ -6,9 +6,9 @@
 
 **Status**: Draft
 
-**Input**: User description: "Learn from Zephon takeaway #1 — stream Windows system audio to more than one AirPlay receiver at the same time using one shared capture; each room/receiver has its own session; failures and reconnects must not stop other rooms; document honest limits (no whole-home clock sync in v1)."
+**Input**: User description: "Stream Windows system audio to more than one AirPlay receiver at the same time using one shared capture; each room/receiver has its own session; failures and reconnects must not stop other rooms; document honest limits (no whole-home clock sync in v1)."
 
-**Related**: [006-iphone-like-auto-stream](../006-iphone-like-auto-stream/spec.md) (single-receiver stability and calibration); Zephon as a behavioral reference for multi-room UX and limitations disclosure.
+**Related**: [006-iphone-like-auto-stream](../006-iphone-like-auto-stream/spec.md) (single-receiver stability and calibration).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -64,7 +64,7 @@ Each receiver (“room”) can be turned on or off, have its own volume, and opt
 
 Users understand that multi-room is **not** the same as Apple’s locked stereo pair or whole-home synchronized group. Each room may be offset by tens to hundreds of milliseconds. Reconnect behavior is bounded so one flaky room does not spin forever.
 
-**Why this priority**: Misleading “every room in perfect sync” creates support burden; clear limits match competitor honesty (e.g. Zephon) and set QA expectations.
+**Why this priority**: Misleading “every room in perfect sync” creates support burden; clear limits set QA expectations and reduce support friction.
 
 **Independent Test**: Play the same click track on two rooms; measure offset (documented as acceptable if above zero). Induce Wi‑Fi loss on one room; verify bounded reconnect attempts and clear “gave up” state without killing the other room.
 

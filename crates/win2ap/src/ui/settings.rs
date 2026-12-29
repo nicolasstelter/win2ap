@@ -277,23 +277,23 @@ impl eframe::App for SettingsApp {
             );
 
             ui.separator();
-            ui.heading("Multi-room");
+            ui.heading("Multi-speaker");
             ui.label(
                 egui::RichText::new(
-                    "Playing to multiple speakers at once may be slightly out of sync between rooms. \
+                    "Playing to multiple speakers at once may be slightly out of sync. \
                      Use Apple Home stereo pairs as one speaker when you need matched channels.",
                 )
                 .small()
                 .weak(),
             );
-            if self.draft.rooms.is_empty() {
-                ui.label("Refresh receivers in the tray menu to list rooms here.");
+            if self.draft.speakers.is_empty() {
+                ui.label("Refresh receivers in the tray menu to list speakers here.");
             } else {
-                for room in &mut self.draft.rooms {
-                    if room.hidden {
+                for speaker in &mut self.draft.speakers {
+                    if speaker.hidden {
                         continue;
                     }
-                    ui.checkbox(&mut room.selected, &room.display_name);
+                    ui.checkbox(&mut speaker.selected, &speaker.display_name);
                 }
             }
 

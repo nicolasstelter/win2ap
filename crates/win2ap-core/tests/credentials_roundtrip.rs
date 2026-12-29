@@ -1,6 +1,6 @@
 //! Pairing JSON roundtrip via `WIN2AP_DATA_DIR` (isolated from `%LOCALAPPDATA%`).
 
-use cidermill_airplay::pairing::HapCredentials;
+use iopp_ap::hap::HapCredential;
 use std::env;
 use std::sync::{Mutex, OnceLock};
 use win2ap_core::{load_credentials, parse_stored_credentials, save_credentials};
@@ -10,7 +10,7 @@ fn env_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-fn sample_cred() -> HapCredentials {
+fn sample_cred() -> HapCredential {
     let hex64 = "ab".repeat(32);
     let raw = format!("{hex64}:{hex64}:{hex64}:{hex64}");
     parse_stored_credentials(&raw).expect("sample credentials")

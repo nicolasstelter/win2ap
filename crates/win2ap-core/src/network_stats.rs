@@ -1,4 +1,4 @@
-use cidermill_airplay::audio::RealtimeStats;
+use crate::adapters::cidermill::SendReplayStats;
 use std::time::{Duration, Instant};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
@@ -25,7 +25,7 @@ pub struct NetworkSample {
 }
 
 pub struct NetworkStatsTracker {
-    baseline: Option<RealtimeStats>,
+    baseline: Option<SendReplayStats>,
     last_sample_at: Option<Instant>,
     last_tray_busy: Option<Instant>,
     last_tray_lossy: Option<Instant>,
@@ -55,7 +55,11 @@ impl NetworkStatsTracker {
         current.saturating_sub(prev)
     }
 
-    pub fn maybe_sample(&mut self, current: RealtimeStats, now: Instant) -> Option<NetworkSample> {
+    pub fn maybe_sample(
+        &mut self,
+        current: SendReplayStats,
+        now: Instant,
+    ) -> Option<NetworkSample> {
         if self.baseline.is_none() {
             self.baseline = Some(current);
             self.last_sample_at = Some(now);
@@ -69,19 +73,15 @@ impl NetworkStatsTracker {
         let prev = self.baseline.replace(current).unwrap();
         self.last_sample_at = Some(now);
         let mins = (dt.as_secs_f64() / 60.0).max(1.0 / 60.0);
-        let rt_req = Self::delta_u64(current.retransmit_requests, prev.retransmit_requests) as f64
-            / mins;
-        let unavailable = Self::delta_u64(current.replies_unavailable, prev.replies_unavailable)
-            as f64
-            / mins;
-        let retransmitted = Self::delta_u64(
-            current.packets_retransmitted,
-            prev.packets_retransmitted,
-        ) as f64
-            / mins;
-        let over_budget = Self::delta_u64(current.replies_over_budget, prev.replies_over_budget)
-            as f64
-            / mins;
+        let rt_req =
+            Self::delta_u64(current.retransmit_requests, prev.retransmit_requests) as f64 / mins;
+        let unavailable =
+            Self::delta_u64(current.replies_unavailable, prev.replies_unavailable) as f64 / mins;
+        let retransmitted =
+            Self::delta_u64(current.packets_retransmitted, prev.packets_retransmitted) as f64
+                / mins;
+        let over_budget =
+            Self::delta_u64(current.replies_over_budget, prev.replies_over_budget) as f64 / mins;
         let stress = classify_stress(rt_req, unavailable);
         Some(NetworkSample {
             rt_req_per_min: rt_req,
@@ -108,7 +108,11 @@ impl NetworkStatsTracker {
     }
 
     /// Whether a tray hint should fire for this sample (and update cooldown state).
-    pub fn should_notify_tray(&mut self, sample: &NetworkSample, now: Instant) -> Option<NetworkStress> {
+    pub fn should_notify_tray(
+        &mut self,
+        sample: &NetworkSample,
+        now: Instant,
+    ) -> Option<NetworkStress> {
         match sample.stress {
             NetworkStress::Normal => None,
             NetworkStress::Busy => {
@@ -182,7 +186,13 @@ mod tests {
             over_budget_per_min: 0.0,
             stress: NetworkStress::Busy,
         };
-        assert_eq!(t.should_notify_tray(&sample, now), Some(NetworkStress::Busy));
-        assert_eq!(t.should_notify_tray(&sample, now + Duration::from_secs(1)), None);
+        assert_eq!(
+            t.should_notify_tray(&sample, now),
+            Some(NetworkStress::Busy)
+        );
+        assert_eq!(
+            t.should_notify_tray(&sample, now + Duration::from_secs(1)),
+            None
+        );
     }
 }

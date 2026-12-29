@@ -26,6 +26,7 @@ reqwest = { workspace = true }
 semver = { workspace = true }
 sha2 = { workspace = true }
 chrono = { workspace = true }
+iopp_ap = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

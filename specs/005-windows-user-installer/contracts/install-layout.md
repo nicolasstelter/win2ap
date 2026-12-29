@@ -41,4 +41,9 @@ Shortcuts MUST NOT pass `cargo` or relative paths into `target\release`.
 
 - `%LOCALAPPDATA%\win2ap\` user data (settings, pairings, logs)
 - Rust source, `Cargo.toml`, `target\` build tree
-- VB-Audio Virtual Cable installer (external download only)
+
+## Optional setup-time only (not copied under `{app}`)
+
+| Staging path | Purpose |
+|--------------|---------|
+| `thirdparty\VBCABLE_Setup_x64.exe` | Embedded in the consumer setup exe; extracted to `{tmp}` and run only when the user selects the optional **VB-Audio Virtual Cable** task. Staged at build time from vb-audio.com (`installer/stage-dist.ps1`). |

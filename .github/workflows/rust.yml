@@ -9,8 +9,17 @@ on:
 jobs:
   windows:
     runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: app
+      - uses: actions/checkout@v4
+        with:
+          repository: iopp-kit/project
+          path: coding/iopp
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.89.0

@@ -49,9 +49,7 @@ pub fn effective_target_stash_frames(
 ) -> u32 {
     let max_prebuffer = (profile.prebuffer_frames + 6).min(16);
     let jitter = metrics.jitter_margin_frames_from_capture();
-    let mut v = profile.prebuffer_frames
-        + persisted_extra_prebuffer.clamp(0, 6)
-        + jitter;
+    let mut v = profile.prebuffer_frames + persisted_extra_prebuffer.clamp(0, 6) + jitter;
     if profile.stability_adapt {
         if final_tier >= 2 {
             v += 4;
@@ -105,9 +103,8 @@ impl StabilityCalibration {
 
     pub fn clamp_extra_for_profile(&mut self, profile: &EffectiveStreamProfile) {
         let max = Self::max_extra_prebuffer_for_preset(&profile.quality_preset);
-        self.recommended_extra_prebuffer_frames = self
-            .recommended_extra_prebuffer_frames
-            .clamp(0, max);
+        self.recommended_extra_prebuffer_frames =
+            self.recommended_extra_prebuffer_frames.clamp(0, max);
     }
 
     /// End-of-session learning from metrics and final tier.
@@ -186,7 +183,12 @@ mod tests {
         let mut m = StreamMetrics::default();
         m.record_underrun_full();
         for _ in 0..4 {
-            let effective = effective_target_stash_frames(&balanced_profile(), cal.recommended_extra_prebuffer_frames, &m, 1);
+            let effective = effective_target_stash_frames(
+                &balanced_profile(),
+                cal.recommended_extra_prebuffer_frames,
+                &m,
+                1,
+            );
             cal.apply_session_result(&balanced_profile(), &m, 1, effective);
         }
         assert!(cal.recommended_extra_prebuffer_frames <= 4);

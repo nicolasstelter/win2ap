@@ -229,10 +229,7 @@ mod tests {
     #[test]
     fn health_episode_format_line() {
         let line = HealthEpisode::Disconnect.format_line("peer closed");
-        assert_eq!(
-            line,
-            "[health] episode=disconnect detail=peer closed"
-        );
+        assert_eq!(line, "[health] episode=disconnect detail=peer closed");
     }
 
     #[test]
@@ -261,9 +258,13 @@ mod tests {
         assert!(should_show_in_tray(
             "[health] episode=recovered detail=airplay_reconnect"
         ));
-        assert!(should_show_in_tray("[health] episode=reconnecting detail=x"));
+        assert!(should_show_in_tray(
+            "[health] episode=reconnecting detail=x"
+        ));
         assert!(should_show_in_tray("[health] episode=disconnect detail=x"));
-        assert!(should_show_in_tray("[health] episode=stability_tier detail=x"));
+        assert!(should_show_in_tray(
+            "[health] episode=stability_tier detail=x"
+        ));
         assert!(should_show_in_tray("[health] episode=give_up detail=x"));
         assert!(should_show_in_tray("[health] episode=rtsp_retry detail=x"));
         assert!(should_show_in_tray("[health] episode=tv_pause detail=x"));
@@ -299,9 +300,7 @@ mod tests {
             Some("Apple TV paused playback — resuming…".into())
         );
         assert_eq!(
-            tray_message_for_health(
-                "[health] episode=recovered detail=tv_pause_auto_resume"
-            ),
+            tray_message_for_health("[health] episode=recovered detail=tv_pause_auto_resume"),
             Some("Playback resumed on TV.".into())
         );
         assert_eq!(

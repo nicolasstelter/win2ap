@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use crate::paths::AppPaths;
-use crate::receive::hex::{decode_hex, encode_hex};
+use super::hex::{decode_hex, encode_hex};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct ControllerFile {
@@ -36,7 +36,8 @@ impl FileControllerStore {
                         .into_iter()
                         .filter_map(|c| {
                             let id = decode_hex(&c.id_hex).ok()?;
-                            let pk: [u8; 32] = decode_hex(&c.public_key_hex).ok()?.try_into().ok()?;
+                            let pk: [u8; 32] =
+                                decode_hex(&c.public_key_hex).ok()?.try_into().ok()?;
                             Some((id, pk))
                         })
                         .collect()

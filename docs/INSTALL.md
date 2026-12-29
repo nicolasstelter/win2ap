@@ -1,12 +1,12 @@
 # Install win2ap (Windows)
 
-Stream Windows system audio to Apple TV, HomePod, and other AirPlay receivers.
+Stream Windows system audio over **AirPlay 2** to Apple TV, HomePod, and other speakers on your network.
 
 ## Requirements
 
 - Windows 10 version 1809 or later, or Windows 11 (**64-bit**)
-- PC and AirPlay receiver on the same network
-- **[VB-Audio Virtual Cable](https://vb-audio.com/Cable/)** recommended (free separate install; win2ap can use loopback mode instead — see Settings)
+- PC and AirPlay speakers (TV, HomePod, etc.) on the same network
+- **[VB-Audio Virtual Cable](https://vb-audio.com/Cable/)** recommended for best audio routing (optional during win2ap setup, or install later; loopback mode works without it — see Settings)
 
 No Rust, Git, or developer tools are required to **install** the app.
 
@@ -28,11 +28,12 @@ The installer may show a Windows SmartScreen warning if the build is not code-si
 2. Accept the MIT license; read the corresponding-source notice on the last wizard page (GPL).
 3. Keep the default install location (`%LOCALAPPDATA%\Programs\win2ap`) unless you have a reason to change it — this is a **per-user** install and does not require administrator rights on most PCs.
 4. Optionally create a desktop shortcut.
-5. Finish the wizard and launch **win2ap** from the Start menu.
+5. Optionally install **VB-Audio Virtual Cable** (checked by default). This runs VB-Audio’s driver setup and may prompt for Administrator approval; a reboot may be required afterward.
+6. Finish the wizard and launch **win2ap** from the Start menu.
 
 The notification-area (tray) icon appears. **Left-click** to start streaming; **right-click** for menu and **Settings…**.
 
-On first launch, if VB-Cable is not installed, win2ap shows a short note about audio routing. You can install VB-Cable later and change options in Settings.
+If VB-Cable is not installed, win2ap shows a short note about audio routing on first launch. You can install it from the win2ap setup wizard, from [vb-audio.com](https://vb-audio.com/Cable/), or use loopback mode in Settings.
 
 ## Your data
 

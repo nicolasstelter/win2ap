@@ -4,7 +4,7 @@ use win2ap_core::firewall::{
     launch_firewall_for_receive, launch_firewall_for_receiver, receive_has_inbound_rule,
 };
 use win2ap_core::profile::{StreamProfileOverrides, StreamingProfileResolver};
-use win2ap_core::room::room_id;
+use win2ap_core::speaker_id;
 use win2ap_core::session::{
     discover_receivers, test_connection, StreamPhase, StreamSession, StreamTarget,
 };
@@ -105,21 +105,21 @@ fn stream_with_args(args: &[String]) -> i32 {
     let mut pins = HashMap::new();
     let mut targets = Vec::new();
     for t in &opts.targets {
-        let id = room_id(&t.host, t.port);
+        let id = speaker_id(&t.host, t.port);
         if let Some(p) = &t.pin {
             pins.insert(id.clone(), p.clone());
         }
         let profile = settings
-            .rooms
+            .speakers
             .iter()
             .find(|r| r.id == id)
-            .map(|r| settings.profile_for_room(r))
+            .map(|r| settings.profile_for_speaker(r))
             .unwrap_or_else(|| {
                 StreamingProfileResolver::resolve(&settings, opts.overrides.as_ref())
             });
         println!("{}", profile.summary_line());
         targets.push(StreamTarget {
-            room_id: id,
+            speaker_id: id,
             host: t.host.clone(),
             port: t.port,
             name: t.name.clone(),
@@ -132,7 +132,7 @@ fn stream_with_args(args: &[String]) -> i32 {
         session.start(
             t.host.clone(),
             t.port,
-            pins.remove(&t.room_id),
+            pins.remove(&t.speaker_id),
             t.name.clone(),
             mute_local,
             use_virtual_output,

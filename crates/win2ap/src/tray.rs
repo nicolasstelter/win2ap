@@ -22,7 +22,7 @@ use win2ap_core::health::tray_message_for_health;
 use win2ap_core::RaopReceiver;
 use std::collections::HashMap;
 
-use win2ap_core::room::room_id;
+use win2ap_core::speaker_id;
 use win2ap_core::session::{
     discover_receivers, test_connection_timeout, StreamPhase, StreamSession, StreamTarget,
 };
@@ -437,7 +437,7 @@ fn start_selected_streams(state: &mut TrayState) {
     if picked.len() < 2 {
         balloon(
             "win2ap",
-            "Select at least two rooms in Settings → Multi-room, then try again.",
+            "Select at least two speakers in Settings → Multi-speaker, then try again.",
         );
         return;
     }
@@ -445,7 +445,7 @@ fn start_selected_streams(state: &mut TrayState) {
         let _ = state.session.stop();
     }
     *state.active_stream_host.lock().unwrap() = None;
-    state.status = format!("Connecting to {} rooms…", picked.len());
+    state.status = format!("Connecting to {} speakers…", picked.len());
     rebuild_tray_menu(state);
 
     let settings = state.settings.clone();
@@ -455,13 +455,13 @@ fn start_selected_streams(state: &mut TrayState) {
         wire_multi_pin_prompts(&session);
         let mut targets = Vec::new();
         let pins = HashMap::new();
-        for (room, host, port) in picked {
+        for (speaker, host, port) in picked {
             targets.push(StreamTarget {
-                room_id: room.id.clone(),
+                speaker_id: speaker.id.clone(),
                 host: host.clone(),
                 port,
-                name: room.display_name.clone(),
-                profile: settings.profile_for_room(&room),
+                name: speaker.display_name.clone(),
+                profile: settings.profile_for_speaker(&speaker),
             });
         }
         let hint = discovery_hint.as_slice();
@@ -486,18 +486,18 @@ fn wire_multi_pin_prompts(session: &Arc<StreamSession>) {
     std::thread::spawn(move || {
         while let Ok(line) = sub.recv() {
             if line.contains("NEED_PIN") {
-                let (room_label, room_id) = parse_room_from_log(&line);
-                if let Some(pin) = ui::pin_prompt::prompt(&room_label) {
+                let (speaker_label, speaker_id_opt) = parse_speaker_from_log(&line);
+                if let Some(pin) = ui::pin_prompt::prompt(&speaker_label) {
                     let settings = AppSettings::load();
-                    let id = room_id.or_else(|| {
+                    let id = speaker_id_opt.or_else(|| {
                         settings
-                            .rooms
+                            .speakers
                             .iter()
-                            .find(|r| r.display_name == room_label)
+                            .find(|r| r.display_name == speaker_label)
                             .map(|r| r.id.clone())
                     });
                     if let Some(id) = id {
-                        let _ = session_c.submit_pin_for_room(&id, pin);
+                        let _ = session_c.submit_pin_for_speaker(&id, pin);
                     } else {
                         let _ = session_c.submit_pin(pin);
                     }
@@ -507,7 +507,7 @@ fn wire_multi_pin_prompts(session: &Arc<StreamSession>) {
     });
 }
 
-fn parse_room_from_log(line: &str) -> (String, Option<String>) {
+fn parse_speaker_from_log(line: &str) -> (String, Option<String>) {
     if let Some(rest) = line.strip_prefix('[') {
         if let Some((name, _)) = rest.split_once(']') {
             if let Some(hostport) = name.split_once(" @ ") {
@@ -516,8 +516,12 @@ fn parse_room_from_log(line: &str) -> (String, Option<String>) {
             return (name.to_string(), None);
         }
     }
-    if let Some(idx) = line.find("room=") {
-        let tail = &line[idx + 5..];
+    let tag = line
+        .find("speaker=")
+        .map(|i| (i, "speaker="))
+        .or_else(|| line.find("room=").map(|i| (i, "room=")));
+    if let Some((idx, prefix)) = tag {
+        let tail = &line[idx + prefix.len()..];
         let name = tail
             .split_whitespace()
             .next()
@@ -732,14 +736,14 @@ fn build_menu(
     let _ = menu.append(&PredefinedMenuItem::separator());
     let devices = Submenu::new("Stream to…", true);
     let selected_count = settings
-        .rooms
+        .speakers
         .iter()
         .filter(|r| r.selected && !r.hidden)
         .count();
     if selected_count >= 2 {
         let _ = devices.append(&menu_item(
             ID_STREAM_SELECTED,
-            format!("Play selected rooms ({selected_count})"),
+            format!("Play selected speakers ({selected_count})"),
             !streaming,
         ));
         let _ = devices.append(&PredefinedMenuItem::separator());
@@ -748,8 +752,8 @@ fn build_menu(
         let _ = devices.append(&menu_item("win2ap.menu.none", "(no receivers found)", false));
     } else {
         for r in receivers {
-            let id = room_id(&r.host, r.port);
-            let selected = settings.rooms.iter().any(|x| x.id == id && x.selected);
+            let id = speaker_id(&r.host, r.port);
+            let selected = settings.speakers.iter().any(|x| x.id == id && x.selected);
             let prefix = if selected { "✓ " } else { "" };
             let label = format!("{prefix}{}  ({})", r.name, r.host);
             let _ = devices.append(&menu_item(

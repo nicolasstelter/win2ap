@@ -1,6 +1,5 @@
-use super::devices::device_by_id;
-use wasapi::*;
-use windows::core::{Interface, IUnknown, PCWSTR, GUID, HRESULT};
+use super::devices::list_render_devices;
+use windows::core::{IUnknown, Interface, GUID, HRESULT, PCWSTR};
 use windows::Win32::Media::Audio::{eCommunications, eConsole, eMultimedia, ERole};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 
@@ -15,21 +14,19 @@ const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f29
 struct PolicyConfigVtbl {
     _iunknown: [usize; 3],
     _before: [usize; 10],
-    set_default_endpoint: unsafe extern "system" fn(*mut core::ffi::c_void, PCWSTR, ERole) -> HRESULT,
+    set_default_endpoint:
+        unsafe extern "system" fn(*mut core::ffi::c_void, PCWSTR, ERole) -> HRESULT,
 }
 
 pub fn get_default_render_id() -> anyhow::Result<Option<String>> {
-    let _ = initialize_mta();
-    let dev = get_default_device(&Direction::Render)?;
-    Ok(Some(dev.get_id()?))
+    crate::adapters::wasapi::get_default_render_id().map_err(anyhow::Error::msg)
 }
 
 pub fn try_set_default_render(device_id: &str) -> anyhow::Result<()> {
-    let _ = initialize_mta();
+    crate::adapters::wasapi::initialize_mta();
     unsafe {
-        let unk: IUnknown =
-            CoCreateInstance(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL)
-                .map_err(|e| anyhow::anyhow!("PolicyConfig: {e}"))?;
+        let unk: IUnknown = CoCreateInstance(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL)
+            .map_err(|e| anyhow::anyhow!("PolicyConfig: {e}"))?;
         let mut raw: *mut core::ffi::c_void = core::ptr::null_mut();
         let hr = unk.query(&IID_POLICY_CONFIG, &mut raw);
         if hr.is_err() {
@@ -38,7 +35,10 @@ pub fn try_set_default_render(device_id: &str) -> anyhow::Result<()> {
         if raw.is_null() {
             anyhow::bail!("PolicyConfig query returned null");
         }
-        let wide: Vec<u16> = device_id.encode_utf16().chain(core::iter::once(0)).collect();
+        let wide: Vec<u16> = device_id
+            .encode_utf16()
+            .chain(core::iter::once(0))
+            .collect();
         let pcw = PCWSTR::from_raw(wide.as_ptr());
         let vtbl = &**(raw as *const *const PolicyConfigVtbl);
         for role in [eConsole, eMultimedia, eCommunications] {
@@ -55,9 +55,9 @@ pub fn try_set_default_render(device_id: &str) -> anyhow::Result<()> {
 }
 
 pub fn describe_device(id: &str) -> String {
-    if let Ok(dev) = device_by_id(id) {
-        if let Ok(name) = dev.get_friendlyname() {
-            return name;
+    if let Ok(devices) = list_render_devices() {
+        if let Some(dev) = devices.into_iter().find(|d| d.id == id) {
+            return dev.name;
         }
     }
     id.to_string()

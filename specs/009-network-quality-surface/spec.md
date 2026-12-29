@@ -8,7 +8,7 @@
 
 **Input**: User description: "Surface user-visible network quality during AirPlay streaming — sample sender RTP/retransmit statistics periodically and optionally notify when Wi‑Fi looks stressed; complement with existing health episodes; honest limits (stats ≠ guaranteed audible glitches)."
 
-**Related**: [006 stream health log](../006-iphone-like-auto-stream/contracts/stream-health-log.md); [008 multi-room health](../008-multi-room-airplay/contracts/multi-room-health-log.md).
+**Related**: [006 stream health log](../006-iphone-like-auto-stream/contracts/stream-health-log.md); [008 multi-speaker health](../008-multi-room-airplay/contracts/multi-speaker-health-log.md).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -61,7 +61,7 @@ A user streams to two rooms. Network stress on **Kitchen** does not attribute st
 
 Help or the first network hint explains that **statistics show receiver replay activity**, not a guarantee of what the user heard.
 
-**Why this priority**: Avoid false promises; matches industry honesty (Zephon docs).
+**Why this priority**: Avoid false promises; be explicit that stats are indirect indicators of network stress.
 
 **Independent Test**: First network tray hint in a session includes or references short honest wording (or Settings → Troubleshooting has a static sentence).
 

@@ -1,21 +1,21 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://win2ap.local/specs/008-multi-room-airplay/settings-extension",
-  "title": "win2ap settings.json multi-room extension",
-  "description": "Fields added to AppSettings for 008-multi-room-airplay",
+  "title": "win2ap settings.json multi-speaker extension",
+  "description": "Fields added to AppSettings for 008-multi-room-airplay (multi-speaker streaming)",
   "type": "object",
   "properties": {
-    "rooms": {
+    "speakers": {
       "type": "array",
-      "items": { "$ref": "#/$defs/roomPrefs" },
+      "items": { "$ref": "#/$defs/speakerPrefs" },
       "default": []
     },
-    "defaultRoomIds": {
+    "defaultSpeakerIds": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 },
       "default": []
     },
-    "maxConcurrentRooms": {
+    "maxConcurrentSpeakers": {
       "type": "integer",
       "minimum": 1,
       "maximum": 16,
@@ -23,7 +23,7 @@
     }
   },
   "$defs": {
-    "roomPrefs": {
+    "speakerPrefs": {
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "displayName"],

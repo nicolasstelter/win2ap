@@ -1,31 +1,29 @@
-use crate::audio::{
-    default_device, CaptureSource, FramePcm, LoopbackCapture, VirtualOutput,
-};
 use crate::audio::mute::LocalMute;
+use crate::audio::{default_device, CaptureSource, FramePcm, LoopbackCapture, VirtualOutput};
 use crate::capture_hub::CaptureFanout;
 use crate::discovery::{self, RaopReceiver};
-use crate::room::{log_room_tag, room_id, ROOM_MAX_RECONNECT_ATTEMPTS};
 use crate::health::{HealthCounters, HealthEpisode};
 use crate::paths::AppPaths;
 use crate::profile::{EffectiveStreamProfile, StreamProfileOverrides, StreamingProfileResolver};
 use crate::sender::{load_credentials, AirPlaySender, SenderConfig};
-use cidermill_airplay::pairing::HapCredentials;
-use crate::stability::StabilityController;
 use crate::settings::AppSettings;
+use crate::speaker::{log_speaker_tag, speaker_id, SPEAKER_MAX_RECONNECT_ATTEMPTS};
+use crate::stability::StabilityController;
 use crate::stream_metrics::StreamMetrics;
 use crossbeam_channel::{bounded, Receiver, Sender};
+use iopp_ap::hap::HapCredential;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::Arc;
-use std::collections::HashMap;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct StreamTarget {
-    pub room_id: String,
+    pub speaker_id: String,
     pub host: String,
     pub port: u16,
     pub name: String,
@@ -50,7 +48,7 @@ struct SessionInner {
     stop: Arc<AtomicBool>,
     pin_txs: Mutex<HashMap<String, Sender<String>>>,
     workers: Mutex<Vec<JoinHandle<()>>>,
-    fanout: Mutex<Option<CaptureFanout>>,
+    fanout: Mutex<Option<Arc<CaptureFanout>>>,
     capture: Mutex<Option<LoopbackCapture>>,
     saved_default: Mutex<Option<String>>,
     health: Mutex<HealthCounters>,
@@ -127,8 +125,8 @@ impl StreamSession {
         }
     }
 
-    fn emit_log_room(&self, room_name: &str, line: &str) {
-        let tagged = log_room_tag(room_name, line);
+    fn emit_log_speaker(&self, speaker_name: &str, line: &str) {
+        let tagged = log_speaker_tag(speaker_name, line);
         self.emit_log(&tagged);
     }
 
@@ -161,14 +159,14 @@ impl StreamSession {
         discovery_hint: Option<&[RaopReceiver]>,
     ) -> anyhow::Result<()> {
         let profile = StreamingProfileResolver::resolve(settings, overrides.as_ref());
-        let id = room_id(&host, port);
+        let id = speaker_id(&host, port);
         let mut pins = HashMap::new();
         if let Some(p) = pin {
             pins.insert(id.clone(), p);
         }
         self.start_multi(
             vec![StreamTarget {
-                room_id: id,
+                speaker_id: id,
                 host,
                 port,
                 name,
@@ -202,11 +200,11 @@ impl StreamSession {
         if targets.is_empty() {
             anyhow::bail!("No receivers selected.");
         }
-        if targets.len() > settings.max_concurrent_rooms_usize() {
+        if targets.len() > settings.max_concurrent_speakers_usize() {
             anyhow::bail!(
-                "Too many rooms ({}); max is {}.",
+                "Too many speakers ({}); max is {}.",
                 targets.len(),
-                settings.max_concurrent_rooms_usize()
+                settings.max_concurrent_speakers_usize()
             );
         }
 
@@ -237,15 +235,18 @@ impl StreamSession {
         let live_extra = Arc::new(AtomicI32::new(machine_extra));
         *self.inner.live_machine_extra.lock() = Some(Arc::clone(&live_extra));
 
-        self.emit_log(&format!("--- session start id={sid} rooms={} ---", targets.len()));
+        self.emit_log(&format!(
+            "--- session start id={sid} speakers={} ---",
+            targets.len()
+        ));
         if targets.len() > 1 {
             self.emit_log(
-                "Multi-room: speakers may be slightly out of sync between rooms (see Settings).",
+                "Multi-speaker: playback may be slightly out of sync between speakers (see Settings).",
             );
             self.emit_log("[health] episode=capture_hub_start detail=shared_capture");
         }
         for t in &targets {
-            self.emit_log_room(&t.name, &t.profile.summary_line());
+            self.emit_log_speaker(&t.name, &t.profile.summary_line());
         }
         self.emit_log(&format!(
             "Stability calibration: extra_prebuffer_frames={machine_extra} (persisted)"
@@ -253,7 +254,7 @@ impl StreamSession {
 
         for t in &targets {
             warn_if_missing_txt(&t.host, t.port, discovery_hint, |m| {
-                self.emit_log_room(&t.name, m);
+                self.emit_log_speaker(&t.name, m);
             });
         }
 
@@ -284,7 +285,7 @@ impl StreamSession {
         *self.inner.capture.lock() = Some(capture);
 
         let fanout = CaptureFanout::start(pcm_source);
-        *self.inner.fanout.lock() = Some(fanout);
+        *self.inner.fanout.lock() = Some(Arc::clone(&fanout));
 
         if mute_local {
             self.emit_log(
@@ -300,39 +301,36 @@ impl StreamSession {
         let capture_restart_c = Arc::clone(&self.inner.capture_restart);
         let stop_flag = Arc::clone(&self.inner.stop);
 
+        let fanout_arc = Arc::clone(self.inner.fanout.lock().as_ref().expect("fanout"));
+
         for target in targets {
-            let room_pcm = self
-                .inner
-                .fanout
-                .lock()
-                .as_ref()
-                .expect("fanout")
-                .subscribe(&target.room_id);
+            let speaker_pcm = fanout_arc.register(&target.speaker_id);
 
             let (pin_tx, pin_rx) = bounded::<String>(1);
-            if let Some(p) = pins.get(&target.room_id) {
+            if let Some(p) = pins.get(&target.speaker_id) {
                 let _ = pin_tx.send(p.clone());
             }
             self.inner
                 .pin_txs
                 .lock()
-                .insert(target.room_id.clone(), pin_tx);
+                .insert(target.speaker_id.clone(), pin_tx);
 
             let creds = load_credentials(&target.host, target.port);
             if creds.is_some() {
-                self.emit_log_room(&target.name, "Using saved pairing.");
+                self.emit_log_speaker(&target.name, "Using saved pairing.");
             }
-            self.emit_log_room(&target.name, "Opening AirPlay session…");
+            self.emit_log_speaker(&target.name, "Opening AirPlay session…");
 
-            let (_room_health_tx, room_health_rx) = bounded::<String>(8);
+            let (_speaker_health_tx, speaker_health_rx) = bounded::<String>(8);
 
-            let handle = spawn_room_worker(
+            let handle = spawn_speaker_worker(
                 Arc::clone(&self.inner),
                 self.clone(),
                 target,
                 creds,
-                room_pcm,
-                room_health_rx,
+                speaker_pcm,
+                Arc::clone(&fanout_arc),
+                speaker_health_rx,
                 pin_rx,
                 live_extra.clone(),
                 use_virtual_output_c,
@@ -352,15 +350,15 @@ impl StreamSession {
                 self.emit_log("Sent pairing code to sender.");
             }
         } else {
-            anyhow::bail!("Multiple rooms are pairing — use submit_pin_for_room.");
+            anyhow::bail!("Multiple speakers are pairing — use submit_pin_for_speaker.");
         }
         Ok(())
     }
 
-    pub fn submit_pin_for_room(&self, room_id: &str, pin: String) -> anyhow::Result<()> {
-        if let Some(tx) = self.inner.pin_txs.lock().get(room_id) {
+    pub fn submit_pin_for_speaker(&self, speaker_id: &str, pin: String) -> anyhow::Result<()> {
+        if let Some(tx) = self.inner.pin_txs.lock().get(speaker_id) {
             tx.send(pin)?;
-            self.emit_log(&format!("Sent pairing code for room {room_id}."));
+            self.emit_log(&format!("Sent pairing code for speaker {speaker_id}."));
         }
         Ok(())
     }
@@ -427,14 +425,18 @@ impl StreamSession {
         let profile_snap = self.inner.active_profile.lock().clone();
         let tier = *self.inner.last_stability_tier.lock();
         if let Some(ref profile_snap) = profile_snap {
-            let persisted_extra = settings.stability_calibration.recommended_extra_prebuffer_frames;
+            let persisted_extra = settings
+                .stability_calibration
+                .recommended_extra_prebuffer_frames;
             let effective = crate::calibration::effective_target_stash_frames(
                 profile_snap,
                 persisted_extra,
                 &metrics,
                 tier,
             );
-            let before = settings.stability_calibration.recommended_extra_prebuffer_frames;
+            let before = settings
+                .stability_calibration
+                .recommended_extra_prebuffer_frames;
             let mut updated = settings.clone();
             updated.stability_calibration.apply_session_result(
                 profile_snap,
@@ -443,14 +445,15 @@ impl StreamSession {
                 effective,
             );
             let diagnosis = metrics.last_diagnosis();
-            let allow_live = matches!(
-                diagnosis,
-                "healthy" | "playout_underrun" | "clock_drift"
-            );
+            let allow_live = matches!(diagnosis, "healthy" | "playout_underrun" | "clock_drift");
             if allow_live {
                 if let Some(ref live) = *self.inner.live_machine_extra.lock() {
                     let live_v = live.load(Ordering::Relaxed);
-                    if live_v > updated.stability_calibration.recommended_extra_prebuffer_frames {
+                    if live_v
+                        > updated
+                            .stability_calibration
+                            .recommended_extra_prebuffer_frames
+                    {
                         updated
                             .stability_calibration
                             .recommended_extra_prebuffer_frames = live_v;
@@ -460,7 +463,9 @@ impl StreamSession {
             updated
                 .stability_calibration
                 .clamp_extra_for_profile(profile_snap);
-            let after = updated.stability_calibration.recommended_extra_prebuffer_frames;
+            let after = updated
+                .stability_calibration
+                .recommended_extra_prebuffer_frames;
             if after != before {
                 self.emit_log(&format!(
                     "Stability calibration: updated extra_prebuffer_frames={after} (persisted)"
@@ -485,12 +490,13 @@ impl Default for StreamSession {
     }
 }
 
-fn spawn_room_worker(
+fn spawn_speaker_worker(
     inner: Arc<SessionInner>,
     log_session: StreamSession,
     target: StreamTarget,
-    mut creds: Option<HapCredentials>,
+    mut creds: Option<HapCredential>,
     pcm_rx: crossbeam_channel::Receiver<FramePcm>,
+    capture_fanout: Arc<CaptureFanout>,
     capture_health_rx: crossbeam_channel::Receiver<String>,
     pin_rx: crossbeam_channel::Receiver<String>,
     live_extra: Arc<AtomicI32>,
@@ -498,13 +504,14 @@ fn spawn_room_worker(
     capture_restart: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
-    let room_name = target.name.clone();
+    let speaker_name = target.name.clone();
+    let speaker_id = target.speaker_id.clone();
     let host_c = target.host.clone();
     let port = target.port;
     let profile_c = target.profile.clone();
     let metrics_worker = Arc::new(Mutex::new(StreamMetrics::default()));
     let reconnect_flag = Arc::new(AtomicBool::new(false));
-    let room_played = Arc::new(AtomicBool::new(false));
+    let speaker_played = Arc::new(AtomicBool::new(false));
     let _worker_gen = inner.worker_generation.fetch_add(1, Ordering::SeqCst) + 1;
 
     std::thread::spawn(move || {
@@ -518,10 +525,10 @@ fn spawn_room_worker(
                 break;
             }
             let after_reconnect = reconnect_flag.load(Ordering::SeqCst);
-            let log_name = room_name.clone();
+            let log_name = speaker_name.clone();
             let log_sess = log_session.clone();
             let reconnect_cb = Arc::clone(&reconnect_flag);
-            let played_cb = Arc::clone(&room_played);
+            let played_cb = Arc::clone(&speaker_played);
             let stability_cb = Arc::clone(&stability);
             let result = AirPlaySender::run(
                 SenderConfig {
@@ -537,6 +544,8 @@ fn spawn_room_worker(
                     metrics: Arc::clone(&metrics_worker),
                     use_virtual_output,
                     capture_restart: Some(Arc::clone(&capture_restart)),
+                    capture_fanout: Some(Arc::clone(&capture_fanout)),
+                    capture_speaker_id: speaker_id.clone(),
                 },
                 &pcm_rx,
                 &capture_health_rx,
@@ -550,7 +559,7 @@ fn spawn_room_worker(
                         stability_cb.lock().reset_reconnect();
                         reconnect_cb.store(false, Ordering::SeqCst);
                     }
-                    log_sess.emit_log_room(&log_name, &line);
+                    log_sess.emit_log_speaker(&log_name, &line);
                 },
             );
             match result {
@@ -559,8 +568,8 @@ fn spawn_room_worker(
                     if stop_flag.load(Ordering::SeqCst) {
                         break;
                     }
-                    if !room_played.load(Ordering::SeqCst) {
-                        log_session.emit_log_room(&room_name, &format!("Error: {e:#}"));
+                    if !speaker_played.load(Ordering::SeqCst) {
+                        log_session.emit_log_speaker(&speaker_name, &format!("Error: {e:#}"));
                         break;
                     }
                     reconnect_flag.store(true, Ordering::SeqCst);
@@ -568,23 +577,23 @@ fn spawn_room_worker(
                         .reconnect_recover_pending
                         .store(true, Ordering::SeqCst);
                     let attempt = stability.lock().next_reconnect_attempt();
-                    if attempt > ROOM_MAX_RECONNECT_ATTEMPTS {
-                        log_session.emit_log_room(
-                            &room_name,
+                    if attempt > SPEAKER_MAX_RECONNECT_ATTEMPTS {
+                        log_session.emit_log_speaker(
+                            &speaker_name,
                             &HealthEpisode::GiveUp.format_line(&format!("{e:#}")),
                         );
-                        log_session.emit_log_room(
-                            &room_name,
-                            "[health] episode=room_gave_up detail=reconnect_budget",
+                        log_session.emit_log_speaker(
+                            &speaker_name,
+                            "[health] episode=speaker_gave_up detail=reconnect_budget",
                         );
                         break;
                     }
                     creds = load_credentials(&host_c, port).or(creds);
                     let delay = stability.lock().reconnect_delay_ms();
-                    log_session.emit_log_room(
-                        &room_name,
+                    log_session.emit_log_speaker(
+                        &speaker_name,
                         &format!(
-                            "[health] episode=room_reconnect_scheduled detail=attempt {attempt} delay_ms={delay}"
+                            "[health] episode=speaker_reconnect_scheduled detail=attempt {attempt} delay_ms={delay}"
                         ),
                     );
                     let _ = stability.lock().record_stress("reconnecting");
@@ -593,9 +602,10 @@ fn spawn_room_worker(
                 }
             }
         }
-        log_session.emit_log_room(
-            &room_name,
-            "[health] episode=room_leave detail=worker_exit",
+        capture_fanout.unregister(&speaker_id);
+        log_session.emit_log_speaker(
+            &speaker_name,
+            "[health] episode=speaker_leave detail=worker_exit",
         );
     })
 }

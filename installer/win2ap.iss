@@ -41,6 +41,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: checkedonce
+Name: "vbcable"; Description: "Install &VB-Audio Virtual Cable (recommended; separate driver, Administrator approval)"; GroupDescription: "Optional components:"; Flags: checkedonce
 
 [Files]
 Source: "..\dist\staging\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
@@ -49,12 +50,14 @@ Source: "..\dist\staging\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\staging\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\staging\SOURCE_OFFER.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\staging\GPL-3.0.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\staging\thirdparty\VBCABLE_Setup_x64.exe"; DestDir: "{tmp}"; DestName: "VBCABLE_Setup_x64.exe"; Flags: deleteafterinstall; Tasks: vbcable
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+Filename: "{tmp}\VBCABLE_Setup_x64.exe"; Description: "Install VB-Audio Virtual Cable"; StatusMsg: "Installing VB-Audio Virtual Cable..."; Flags: postinstall skipifsilent runasadmin; Tasks: vbcable
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [Code]

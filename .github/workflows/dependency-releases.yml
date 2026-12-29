@@ -1,0 +1,27 @@
+# Path dep iopp_ap (../../coding/iopp) + pinned crates.io deps (cidermill-airplay).
+# No Rust toolchain, no cargo build. Rust CI stays in rust.yml on push/PR.
+
+name: Dependency releases
+
+on:
+  schedule:
+    - cron: '0 9 1 * *' # 1st of each month, 09:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crates-io:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+      - uses: actions/checkout@v4
+        with:
+          repository: iopp-kit/project
+          path: coding/iopp
+      - name: Check iopp path + pinned crates vs crates.io
+        working-directory: app
+        run: bash scripts/check-dependency-releases.sh

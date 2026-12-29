@@ -36,9 +36,6 @@ mod tests {
 
     #[test]
     fn tag_strips_v_prefix() {
-        assert_eq!(
-            tag_to_version("v1.0.0"),
-            Some(Version::new(1, 0, 0))
-        );
+        assert_eq!(tag_to_version("v1.0.0"), Some(Version::new(1, 0, 0)));
     }
 }

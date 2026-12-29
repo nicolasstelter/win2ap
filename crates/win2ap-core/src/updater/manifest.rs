@@ -160,8 +160,8 @@ pub fn download_to_path(
         .with_context(|| format!("GET {url}"))?
         .error_for_status()
         .with_context(|| format!("HTTP status for {url}"))?;
-    let mut file = std::fs::File::create(dest)
-        .with_context(|| format!("create {}", dest.display()))?;
+    let mut file =
+        std::fs::File::create(dest).with_context(|| format!("create {}", dest.display()))?;
     std::io::copy(&mut resp, &mut file).with_context(|| format!("write {}", dest.display()))?;
     Ok(())
 }

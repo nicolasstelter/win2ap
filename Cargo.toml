@@ -35,7 +35,9 @@ windows = { version = "0.59", features = [
     "Win32_System_Console",
 ] }
 wasapi = "0.16"
-cidermill-airplay = "0.11"
+cidermill-airplay = "0.11.0"
+# Path from win2ap repo root → ../../coding/iopp (sibling of win2airplay under dev/)
+iopp_ap = { path = "../../coding/iopp/packages/iopp_ap" }
 rand = "0.8"
 crossbeam-channel = "0.5"
 parking_lot = "0.12"

@@ -7,7 +7,7 @@
 
 **Decision**: One `LoopbackCapture` producer feeds a hub that copies frames into **bounded per-room channels**; a room’s sender consumes only after that room’s AirPlay session is in the streaming state.
 
-**Rationale**: Matches Zephon/Nyx pattern—slow RTSP/SETUP on one receiver must not overflow a shared queue and poison drift estimation for all rooms. Satisfies FR-002 and SC-003.
+**Rationale**: Slow RTSP/SETUP on one receiver must not overflow a shared queue and poison drift estimation for all rooms. Satisfies FR-002 and SC-003.
 
 **Alternatives considered**:
 
@@ -28,7 +28,7 @@
 
 **Decision**: Document and UI-disclose audible offset between rooms; do not implement multi-room PTP group.
 
-**Rationale**: FR-007; Apple whole-home sync is proprietary and high cost; Zephon explicitly defers sync.
+**Rationale**: FR-007; Apple whole-home sync is proprietary and high cost; third-party senders should document offset instead of claiming lockstep sync.
 
 **Alternatives considered**:
 
@@ -38,7 +38,7 @@
 
 **Decision**: After a room has played ≥ 60 s, allow up to **3** reconnects with **2 / 4 / 8 s** backoff; failed **first start** does not auto-retry; other rooms unaffected.
 
-**Rationale**: Aligns with Zephon controller policy and FR-008; avoids infinite reconnect loops seen in early single-session designs.
+**Rationale**: Satisfies FR-008; avoids infinite reconnect loops seen in early single-session designs.
 
 **Alternatives considered**:
 
@@ -64,7 +64,7 @@
 
 **Decision**: Research during implement: prefer **single inbound allow rule for `win2ap.exe`** (all protocols) when multi-room timing ports vary; retain per-host rules as fallback for existing installs.
 
-**Rationale**: Zephon documents random inbound ports from receivers; per-host UDP rules may be insufficient for multi-room; installer/troubleshooting should converge.
+**Rationale**: Receivers may use random inbound ports for timing; per-host UDP rules may be insufficient for multi-room; installer/troubleshooting should converge on an application-scoped rule.
 
 ## Decision 8: UI surface
 
@@ -74,5 +74,4 @@
 
 ## References
 
-- Zephon [ARCHITECTURE.md](https://github.com/Martyrer/zephon/blob/main/docs/ARCHITECTURE.md) — CaptureHub, reconnect, loss stats, firewall.
 - win2ap `006` — stability tiers, health log, calibration persistence.

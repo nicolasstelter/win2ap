@@ -31,5 +31,5 @@
 
 ## Notes
 
-- Validation passed on first review (2025-12-29). Spec references Zephon only as related context, not implementation.
+- Validation passed on first review (2025-12-29).
 - Ready for `/speckit-plan` (or `/speckit-clarify` if product wants to change sync scope or room cap before planning).

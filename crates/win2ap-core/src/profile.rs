@@ -86,7 +86,10 @@ impl StreamingProfileResolver {
         (Self::MIN_DELAY_MS..=Self::MAX_DELAY_MS).contains(&delay_ms)
     }
 
-    pub fn resolve(settings: &AppSettings, cli: Option<&StreamProfileOverrides>) -> EffectiveStreamProfile {
+    pub fn resolve(
+        settings: &AppSettings,
+        cli: Option<&StreamProfileOverrides>,
+    ) -> EffectiveStreamProfile {
         let (delay_ms, delay_source) = Self::resolve_delay(settings, cli);
         let (preset, quality_source) = Self::resolve_quality(settings, cli);
         let preset = Self::normalize_preset(&preset);
@@ -107,7 +110,10 @@ impl StreamingProfileResolver {
         }
     }
 
-    fn resolve_delay(settings: &AppSettings, cli: Option<&StreamProfileOverrides>) -> (i32, OverrideSource) {
+    fn resolve_delay(
+        settings: &AppSettings,
+        cli: Option<&StreamProfileOverrides>,
+    ) -> (i32, OverrideSource) {
         if let Some(c) = cli {
             if let Some(d) = c.delay_ms {
                 if Self::is_valid_delay(d) {
@@ -121,7 +127,10 @@ impl StreamingProfileResolver {
         (Self::DEFAULT_DELAY_MS, OverrideSource::Default)
     }
 
-    fn resolve_quality(settings: &AppSettings, cli: Option<&StreamProfileOverrides>) -> (String, OverrideSource) {
+    fn resolve_quality(
+        settings: &AppSettings,
+        cli: Option<&StreamProfileOverrides>,
+    ) -> (String, OverrideSource) {
         if let Some(c) = cli {
             if let Some(ref q) = c.quality_preset {
                 if Self::is_valid_preset(q) {
@@ -130,7 +139,10 @@ impl StreamingProfileResolver {
             }
         }
         if Self::is_valid_preset(&settings.streaming_quality_preset) {
-            return (settings.streaming_quality_preset.to_lowercase(), OverrideSource::Settings);
+            return (
+                settings.streaming_quality_preset.to_lowercase(),
+                OverrideSource::Settings,
+            );
         }
         ("balanced".into(), OverrideSource::Default)
     }
@@ -147,7 +159,10 @@ impl StreamingProfileResolver {
         match preset {
             "fidelity" => (1, ms_packets),
             "stable" => {
-                let rtp = (ms_packets * 4).max(64).max(ms_packets).min(Self::MAX_RTP_BUFFER_PACKETS);
+                let rtp = (ms_packets * 4)
+                    .max(64)
+                    .max(ms_packets)
+                    .min(Self::MAX_RTP_BUFFER_PACKETS);
                 // PCM stash depth must exceed balanced; RTP alone does not fix capture jitter.
                 (11, rtp)
             }
@@ -162,12 +177,14 @@ impl StreamingProfileResolver {
     }
 
     fn ms_to_packets(delay_ms: i32) -> i32 {
-        let f = (delay_ms as f64 / 1000.0 * Self::SAMPLE_RATE as f64 / Self::FRAME_SAMPLES as f64).ceil();
+        let f = (delay_ms as f64 / 1000.0 * Self::SAMPLE_RATE as f64 / Self::FRAME_SAMPLES as f64)
+            .ceil();
         (f as i32).max(4)
     }
 
     pub fn delay_ms_to_latency_frames(delay_ms: i32) -> i32 {
-        (delay_ms as f64 * (Self::DEFAULT_LATENCY_FRAMES as f64 / Self::DEFAULT_DELAY_MS as f64)).round() as i32
+        (delay_ms as f64 * (Self::DEFAULT_LATENCY_FRAMES as f64 / Self::DEFAULT_DELAY_MS as f64))
+            .round() as i32
     }
 }
 
@@ -209,7 +226,13 @@ mod tests {
 
     #[test]
     fn delay_latency_linear_scaling() {
-        assert_eq!(StreamingProfileResolver::delay_ms_to_latency_frames(80), 4410);
-        assert_eq!(StreamingProfileResolver::delay_ms_to_latency_frames(200), 11025);
+        assert_eq!(
+            StreamingProfileResolver::delay_ms_to_latency_frames(80),
+            4410
+        );
+        assert_eq!(
+            StreamingProfileResolver::delay_ms_to_latency_frames(200),
+            11025
+        );
     }
 }

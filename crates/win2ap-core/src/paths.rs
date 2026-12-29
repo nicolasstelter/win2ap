@@ -87,11 +87,7 @@ mod tests {
         assert!(p.components().any(|c| c.as_os_str() == "pairings"));
 
         let hostile = AppPaths::pairing_file("evil host:7000/../x", 1234);
-        let file = hostile
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
+        let file = hostile.file_name().unwrap().to_string_lossy().into_owned();
         assert!(!file.contains(' '));
         assert!(!file.contains(':'));
         assert!(file.ends_with(".json"));

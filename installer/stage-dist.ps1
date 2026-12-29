@@ -10,8 +10,10 @@ cargo fetch -p cidermill-airplay | Out-Null
 
 $staging = Join-Path $root 'dist/staging'
 $scriptsDir = Join-Path $staging 'scripts'
+$thirdPartyDir = Join-Path $staging 'thirdparty'
 if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
 New-Item -ItemType Directory -Force -Path $scriptsDir | Out-Null
+New-Item -ItemType Directory -Force -Path $thirdPartyDir | Out-Null
 
 $exe = Join-Path $root 'target/release/win2ap.exe'
 if (-not (Test-Path $exe)) {
@@ -71,5 +73,34 @@ and NOTICE in the install folder.
 "@
 $sourceOfferPath = Join-Path $staging 'SOURCE_OFFER.txt'
 Set-Content -Path $sourceOfferPath -Value $sourceOffer -Encoding utf8
+
+# Optional VB-Audio Virtual Cable setup (embedded in Inno when user selects the task).
+$vbcableSetupDest = Join-Path $thirdPartyDir 'VBCABLE_Setup_x64.exe'
+if ($env:WIN2AP_SKIP_VBCABLE_STAGE -eq '1') {
+    if (-not (Test-Path $vbcableSetupDest)) {
+        throw 'WIN2AP_SKIP_VBCABLE_STAGE=1 but missing dist/staging/thirdparty/VBCABLE_Setup_x64.exe'
+    }
+    Write-Host 'Skipping VB-Cable download (WIN2AP_SKIP_VBCABLE_STAGE=1).'
+} else {
+    $vbcableZipUrl = 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip'
+    $vbcableZipSha256 = 'BC44E8974191A5A2427D6C979E2DAB08DBB09925F3F435DFA2F0BA3E45B6EB90'
+    $vbcableZip = Join-Path $env:TEMP 'win2ap-VBCABLE_Driver_Pack46.zip'
+    Write-Host 'Downloading VB-Audio Virtual Cable installer pack...'
+    Invoke-WebRequest -Uri $vbcableZipUrl -OutFile $vbcableZip -UseBasicParsing
+    $zipHash = (Get-FileHash -Path $vbcableZip -Algorithm SHA256).Hash
+    if ($zipHash -ne $vbcableZipSha256) {
+        throw "VB-Cable zip SHA256 mismatch (expected $vbcableZipSha256, got $zipHash). Update installer/stage-dist.ps1 if vb-audio shipped a new pack."
+    }
+    $vbcableExtract = Join-Path $staging '_vbcable_zip'
+    Expand-Archive -Path $vbcableZip -DestinationPath $vbcableExtract -Force
+    $vbcableSetupSrc = Join-Path $vbcableExtract 'VBCABLE_Setup_x64.exe'
+    if (-not (Test-Path $vbcableSetupSrc)) {
+        throw "VB-Cable zip did not contain VBCABLE_Setup_x64.exe"
+    }
+    Copy-Item $vbcableSetupSrc $vbcableSetupDest
+    Remove-Item -Recurse -Force $vbcableExtract
+    Remove-Item -Force $vbcableZip -ErrorAction SilentlyContinue
+    Write-Host 'Staged VB-Cable setup for optional installer task.'
+}
 
 Write-Host "Staged to $staging (version $version)"

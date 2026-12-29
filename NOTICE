@@ -25,8 +25,10 @@ Other components
 
 setup-firewall.ps1 — MIT-style project script (see repo LICENSE).
 
-VB-Audio Virtual Cable — third-party driver; not bundled. Users install from
-https://vb-audio.com/Cable/
+VB-Audio Virtual Cable — third-party audio driver (vb-audio.com/Cable/). The
+win2ap setup may offer an optional step that runs VB-Audio’s installer; the
+driver is not installed into the win2ap program folder and is licensed by
+VB-Audio. Official download: https://vb-audio.com/Cable/
 
 Trademarks
 ----------

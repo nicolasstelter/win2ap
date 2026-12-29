@@ -22,7 +22,7 @@ fn credentials_save_load_roundtrip() {
     assert!(path.is_file());
 
     let loaded = load_credentials("192.168.1.10", 7000).expect("load");
-    assert_eq!(loaded.to_storage_string(), cred.to_storage_string());
+    assert_eq!(loaded.storage, cred.storage);
 
     unsafe { std::env::remove_var("WIN2AP_DATA_DIR") };
 }

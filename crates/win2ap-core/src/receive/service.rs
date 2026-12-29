@@ -1,10 +1,9 @@
-use crate::receive::controller_store::FileControllerStore;
-use crate::receive::host::{serve_forever, HostOptions};
-use crate::receive::identity_store::{default_display_name, load_or_create_identity};
-use crate::receive::mdns::{host_label, MdnsRegistrar};
+use crate::adapters::cidermill_inbound::{
+    default_display_name, load_or_create_identity, register_mdns, serve_forever, HostOptions,
+    MdnsRegistrar, PairedSenderStore,
+};
 use crate::session::log_to_file;
 use crate::settings::AppSettings;
-use cidermill_airplay::receiver::{ReceiverConfig, ReceiverIdentity};
 use parking_lot::Mutex;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,7 +41,7 @@ struct ReceiveInner {
     worker: Mutex<Option<JoinHandle<()>>>,
     mdns: Mutex<Option<MdnsRegistrar>>,
     status: Mutex<ReceiveStatus>,
-    controllers: Arc<FileControllerStore>,
+    controllers: PairedSenderStore,
 }
 
 impl ReceiveService {
@@ -53,7 +52,7 @@ impl ReceiveService {
                 worker: Mutex::new(None),
                 mdns: Mutex::new(None),
                 status: Mutex::new(ReceiveStatus::default()),
-                controllers: Arc::new(FileControllerStore::load()),
+                controllers: PairedSenderStore::load(),
             }),
         }
     }
@@ -75,13 +74,11 @@ impl ReceiveService {
             .unwrap_or_else(default_display_name);
         let port = receive.listen_port.max(1);
         let identity = load_or_create_identity(&display_name)?;
-        let config = build_config(identity, port, Arc::clone(&self.inner.controllers))?;
-        let ad = config.advertisement();
-        let host = host_label();
-        let mdns_reg = MdnsRegistrar::register(ad.clone(), &host)?;
-        *self.inner.mdns.lock() = Some(mdns_reg);
+        let controllers = self.inner.controllers.clone();
         let listener = TcpListener::bind(("0.0.0.0", port))?;
         let actual_port = listener.local_addr()?.port();
+        let mdns_reg = register_mdns(&identity, actual_port, &controllers)?;
+        *self.inner.mdns.lock() = Some(mdns_reg);
         log_to_file(&format!(
             "[receive] listening as \"{display_name}\" on port {actual_port}"
         ));
@@ -99,7 +96,7 @@ impl ReceiveService {
             output_device_id: receive.output_device_id.clone(),
         };
         let handle = std::thread::spawn(move || {
-            serve_forever(listener, config, options, stop);
+            serve_forever(listener, identity, actual_port, controllers, options, stop);
         });
         *self.inner.worker.lock() = Some(handle);
         Ok(())
@@ -123,10 +120,7 @@ impl ReceiveService {
     }
 
     pub fn clear_pairings(&self) -> anyhow::Result<()> {
-        self.inner
-            .controllers
-            .clear_all()
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        self.inner.controllers.clear_all()?;
         log_to_file("[receive] cleared paired senders");
         Ok(())
     }
@@ -136,19 +130,6 @@ impl Default for ReceiveService {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn build_config(
-    identity: ReceiverIdentity,
-    port: u16,
-    controllers: Arc<FileControllerStore>,
-) -> anyhow::Result<Arc<ReceiverConfig>> {
-    let store: Arc<dyn cidermill_airplay::receiver::ControllerStore> = controllers;
-    let config = ReceiverConfig::builder(identity, port)
-        .allow_transient(true)
-        .controllers(store)
-        .build();
-    Ok(config)
 }
 
 impl ReceiveService {

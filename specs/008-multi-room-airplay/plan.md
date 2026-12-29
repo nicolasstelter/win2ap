@@ -56,7 +56,7 @@ specs/008-multi-room-airplay/
 ├── quickstart.md
 ├── contracts/
 │   ├── settings-schema-extension.json
-│   ├── multi-room-health-log.md
+│   ├── multi-speaker-health-log.md
 │   └── multi-room-limits.md
 └── tasks.md                    # Phase 2 — /speckit-tasks
 ```
@@ -81,7 +81,7 @@ crates/win2ap/src/
 └── ui/settings.rs              # Multi-room help / limits copy
 ```
 
-**Structure Decision**: Rust workspace only; introduce `room` + capture hub modules rather than forking a second app (Zephon-style library split is reference only).
+**Structure Decision**: Rust workspace only; introduce `room` + capture hub modules in `win2ap-core` rather than forking a second app.
 
 ## Complexity Tracking
 
@@ -89,7 +89,7 @@ crates/win2ap/src/
 |-----------|------------|-------------------------------------|
 | Multi-room controller state machine | FR-003 isolated failure, FR-011 all-down idle | Sequential single-session restarts would stop other rooms |
 | Per-room stability/calibration | 006 parity per receiver | One global tier would over-buffer responsive rooms or under-buffer fragile ones |
-| Capture hub queues | FR-002 single capture; slow room start must not skew drift | Direct broadcast without per-room queues risks overflow on slow SETUP (Zephon lesson) |
+| Capture hub queues | FR-002 single capture; slow room start must not skew drift | Direct broadcast without per-room queues risks overflow on slow SETUP |
 
 ## Phase 0 Output
 
@@ -101,7 +101,7 @@ See [research.md](./research.md).
 |----------|------|
 | Data model | [data-model.md](./data-model.md) |
 | Settings extension | [contracts/settings-schema-extension.json](./contracts/settings-schema-extension.json) |
-| Health log conventions | [contracts/multi-room-health-log.md](./contracts/multi-room-health-log.md) |
+| Health log conventions | [contracts/multi-speaker-health-log.md](./contracts/multi-speaker-health-log.md) |
 | User-visible limits | [contracts/multi-room-limits.md](./contracts/multi-room-limits.md) |
 | Manual validation | [quickstart.md](./quickstart.md) |
 

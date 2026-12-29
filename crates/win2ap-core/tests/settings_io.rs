@@ -9,9 +9,7 @@ fn env_lock() -> &'static Mutex<()> {
 
 #[test]
 fn settings_save_load_roundtrip() {
-    let _g = env_lock()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let _g = env_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
     // SAFETY: serialized via env_lock; no concurrent env mutation in other tests.
     unsafe { std::env::set_var("WIN2AP_DATA_DIR", dir.path()) };
@@ -31,9 +29,7 @@ fn settings_save_load_roundtrip() {
 
 #[test]
 fn update_settings_json_roundtrip_camel_case() {
-    let _g = env_lock()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let _g = env_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
     unsafe { std::env::set_var("WIN2AP_DATA_DIR", dir.path()) };
 

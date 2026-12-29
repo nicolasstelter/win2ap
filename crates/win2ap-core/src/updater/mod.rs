@@ -42,10 +42,7 @@ pub fn update_check_result_display(result: &UpdateCheckResult) -> String {
         }
         UpdateCheckStatus::UpdateAvailable => format!(
             "Update available: version {}.",
-            result
-                .latest_version
-                .as_deref()
-                .unwrap_or("unknown")
+            result.latest_version.as_deref().unwrap_or("unknown")
         ),
         UpdateCheckStatus::Offline => result
             .detail
@@ -207,7 +204,9 @@ fn classify_fetch_error_message(msg: &str) -> UpdateCheckStatus {
 
 fn user_safe_detail(status: &UpdateCheckStatus, raw: &str) -> String {
     match status {
-        UpdateCheckStatus::Offline => "No internet connection. Try again when you're online.".into(),
+        UpdateCheckStatus::Offline => {
+            "No internet connection. Try again when you're online.".into()
+        }
         UpdateCheckStatus::ParseError => {
             format!("Could not read update information. ({raw})")
         }
@@ -231,12 +230,8 @@ pub fn download_and_verify(manifest: &UpdateManifest) -> Result<PathBuf> {
     let sums = parse_sums(&sums_text)?;
 
     let setup_path = dir.join(&manifest.setup_file_name);
-    download_to_path(
-        &client,
-        &manifest.setup_download_url,
-        &setup_path,
-    )
-    .context("download setup exe")?;
+    download_to_path(&client, &manifest.setup_download_url, &setup_path)
+        .context("download setup exe")?;
 
     let expected = expected_hash_for(&sums, &manifest.setup_file_name)?;
     verify_file_sha256(&setup_path, expected)?;

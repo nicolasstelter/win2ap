@@ -130,8 +130,14 @@ fn is_valid_delay_boundary_table() {
 
 #[test]
 fn delay_ms_to_latency_frames_spot_values() {
-    assert_eq!(StreamingProfileResolver::delay_ms_to_latency_frames(80), 4410);
-    assert_eq!(StreamingProfileResolver::delay_ms_to_latency_frames(200), 11025);
+    assert_eq!(
+        StreamingProfileResolver::delay_ms_to_latency_frames(80),
+        4410
+    );
+    assert_eq!(
+        StreamingProfileResolver::delay_ms_to_latency_frames(200),
+        11025
+    );
 }
 
 #[test]

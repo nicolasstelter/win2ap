@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_MAX_CONCURRENT_ROOMS: usize = 8;
-pub const ROOM_MAX_RECONNECT_ATTEMPTS: u32 = 3;
+pub const DEFAULT_MAX_CONCURRENT_SPEAKERS: usize = 8;
+pub const SPEAKER_MAX_RECONNECT_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct RoomPrefs {
+pub struct SpeakerPrefs {
     pub id: String,
     pub display_name: String,
     #[serde(default)]
@@ -30,7 +30,7 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-impl RoomPrefs {
+impl SpeakerPrefs {
     pub fn new(id: impl Into<String>, display_name: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -45,14 +45,14 @@ impl RoomPrefs {
     }
 }
 
-pub fn room_id(host: &str, port: u16) -> String {
+pub fn speaker_id(host: &str, port: u16) -> String {
     format!("{host}:{port}")
 }
 
-pub fn log_room_tag(display_name: &str, line: &str) -> String {
+pub fn log_speaker_tag(display_name: &str, line: &str) -> String {
     if line.starts_with("[health]") {
         let rest = line.strip_prefix("[health]").unwrap_or(line).trim_start();
-        format!("[health] room={display_name} {rest}")
+        format!("[health] speaker={display_name} {rest}")
     } else {
         format!("[{display_name}] {line}")
     }
@@ -63,14 +63,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn room_id_format() {
-        assert_eq!(room_id("10.0.0.1", 7000), "10.0.0.1:7000");
+    fn speaker_id_format() {
+        assert_eq!(speaker_id("10.0.0.1", 7000), "10.0.0.1:7000");
     }
 
     #[test]
     fn health_tag_inserted() {
-        let t = log_room_tag("Kitchen", "[health] episode=disconnect");
-        assert!(t.contains("room=Kitchen"));
+        let t = log_speaker_tag("Kitchen", "[health] episode=disconnect");
+        assert!(t.contains("speaker=Kitchen"));
         assert!(t.contains("episode=disconnect"));
     }
 }

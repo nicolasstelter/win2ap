@@ -1,21 +1,22 @@
+use crate::adapters::wasapi::HostCaptureSession;
 use crate::health::HealthEpisode;
 use crate::stream_metrics::StreamMetrics;
 use crossbeam_channel::{Receiver, Sender};
+use iopp_ap::wasapi::SampleKind;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use wasapi::*;
 
 use super::resample::CapturePcmPipeline;
 
-pub const SAMPLE_RATE: u32 = 44100;
-pub const PCM_FRAME_SAMPLES: usize = 352 * 2;
+pub const SAMPLE_RATE: u32 = iopp_ap::wasapi::SAMPLE_RATE;
+pub const PCM_FRAME_SAMPLES: usize = iopp_ap::wasapi::PCM_FRAME_SAMPLES;
 pub const PCM_FRAME_BYTES: usize = PCM_FRAME_SAMPLES * 2;
 
-pub type FramePcm = [i16; PCM_FRAME_SAMPLES];
+pub type FramePcm = iopp_ap::wasapi::FramePcm;
 
 struct CaptureThread {
     stop: Arc<AtomicBool>,
@@ -25,12 +26,8 @@ struct CaptureThread {
 /// WASAPI capture endpoint (loopback on a render device, or a recording device).
 #[derive(Debug, Clone)]
 pub enum CaptureSource {
-    LoopbackRender {
-        render_device_id: Option<String>,
-    },
-    DirectCapture {
-        capture_device_id: String,
-    },
+    LoopbackRender { render_device_id: Option<String> },
+    DirectCapture { capture_device_id: String },
 }
 
 pub struct LoopbackCapture {
@@ -112,7 +109,7 @@ fn capture_loop(
     health_tx: Option<Sender<String>>,
     metrics: Option<Arc<Mutex<StreamMetrics>>>,
 ) -> anyhow::Result<()> {
-    let _ = initialize_mta();
+    crate::adapters::wasapi::initialize_mta();
     loop {
         if stop.load(Ordering::SeqCst) {
             return Ok(());
@@ -129,9 +126,8 @@ fn capture_loop(
             Ok(()) if stop.load(Ordering::SeqCst) => return Ok(()),
             Ok(()) if restart.load(Ordering::SeqCst) => {
                 if let Some(ref health) = health_tx {
-                    let _ = health.try_send(
-                        HealthEpisode::Recovered.format_line("capture_thread_restart"),
-                    );
+                    let _ = health
+                        .try_send(HealthEpisode::Recovered.format_line("capture_thread_restart"));
                 }
                 thread::sleep(Duration::from_millis(40));
                 continue;
@@ -142,9 +138,11 @@ fn capture_loop(
                     return Ok(());
                 }
                 if let Some(ref health) = health_tx {
-                    let _ = health.try_send(HealthEpisode::CaptureStarvation.format_line(
-                        &format!("capture session error ({e:#}); restarting"),
-                    ));
+                    let _ =
+                        health
+                            .try_send(HealthEpisode::CaptureStarvation.format_line(&format!(
+                                "capture session error ({e:#}); restarting"
+                            )));
                 }
                 thread::sleep(Duration::from_millis(80));
             }
@@ -160,59 +158,34 @@ fn capture_session(
     health_tx: Option<Sender<String>>,
     metrics: Option<Arc<Mutex<StreamMetrics>>>,
 ) -> anyhow::Result<()> {
-    let loopback = match &source {
+    let (mut session, mix) = match &source {
         CaptureSource::LoopbackRender { render_device_id } => {
-            let device = match render_device_id.as_deref() {
-                Some(id) => super::devices::device_by_id(id)?,
-                None => get_default_device(&Direction::Render)?,
-            };
-            (device, true)
+            HostCaptureSession::open_loopback(render_device_id.as_deref())
+                .map_err(anyhow::Error::msg)?
         }
-        CaptureSource::DirectCapture {
-            capture_device_id,
-        } => (
-            super::devices::capture_device_by_id(capture_device_id)?,
-            false,
-        ),
+        CaptureSource::DirectCapture { capture_device_id } => {
+            HostCaptureSession::open_direct(capture_device_id).map_err(anyhow::Error::msg)?
+        }
     };
-    let (device, loopback) = loopback;
-
-    let mut audio_client = device.get_iaudioclient()?;
-    let mix_format = audio_client
-        .get_mixformat()
-        .unwrap_or_else(|_| WaveFormat::new(32, 32, &SampleType::Float, 48000, 2, None));
-    let input_rate = mix_format.get_samplespersec();
-    let channels = mix_format.get_nchannels().max(1) as usize;
-    let blockalign = mix_format.get_blockalign().max(1) as usize;
-    let sample_type = mix_format.get_subformat().unwrap_or(SampleType::Float);
-    let (def_period, min_time) = audio_client.get_periods()?;
+    let input_rate = mix.sample_rate;
+    let channels = mix.channels;
+    let blockalign = mix.blockalign;
+    let sample_type = mix.sample_kind;
     let sample_type_name = match sample_type {
-        SampleType::Float => "float",
-        SampleType::Int => "int",
+        SampleKind::Float => "float",
+        SampleKind::Int => "int",
     };
-    let capture_mode = if loopback {
-        "loopback"
-    } else {
-        "direct_capture"
+    let capture_mode = match &source {
+        CaptureSource::LoopbackRender { .. } => "loopback",
+        CaptureSource::DirectCapture { .. } => "direct_capture",
     };
     let calibration_detail = format!(
-        "mode={capture_mode} rate={input_rate} channels={channels} sample_type={sample_type_name} period_default_us={def_period} period_min_us={min_time}"
+        "mode={capture_mode} rate={input_rate} channels={channels} sample_type={sample_type_name} period_default_us={} period_min_us={}",
+        mix.default_period_us, mix.min_period_us
     );
     if let Some(ref health) = health_tx {
         let _ = health.try_send(HealthEpisode::Calibration.format_line(&calibration_detail));
     }
-
-    audio_client.initialize_client(
-        &mix_format,
-        min_time,
-        &Direction::Capture,
-        &ShareMode::Shared,
-        loopback,
-    )?;
-
-    let h_event = audio_client.set_get_eventhandle()?;
-    let capture_client = audio_client.get_audiocaptureclient()?;
-    audio_client.start_stream()?;
 
     let mut queue: VecDeque<u8> = VecDeque::new();
     let mut pipeline = CapturePcmPipeline::new(input_rate)?;
@@ -220,8 +193,11 @@ fn capture_session(
     let mut dropped_frames: u64 = 0;
     // Pad silence only when capture is truly idle. At 48 kHz the resampler holds ~11 ms of audio
     // before emitting a frame; injecting silence every ~8 ms caused zipper noise / crackle.
-    let frame_period =
-        Duration::from_micros((352_u64 * 1_000_000).saturating_div(SAMPLE_RATE as u64).max(1));
+    let frame_period = Duration::from_micros(
+        (352_u64 * 1_000_000)
+            .saturating_div(SAMPLE_RATE as u64)
+            .max(1),
+    );
     let silence_pad_after = if input_rate == SAMPLE_RATE {
         frame_period * 2
     } else {
@@ -233,7 +209,7 @@ fn capture_session(
         if let Some(ref m) = metrics {
             m.lock().record_capture_heartbeat();
         }
-        let read = capture_client.read_from_device_to_deque(&mut queue);
+        let read = session.read_into(&mut queue);
         if read.is_ok() {
             if let Some(ref m) = metrics {
                 m.lock().record_wasapi_packet();
@@ -246,7 +222,7 @@ fn capture_session(
             for b in frame_bytes.iter_mut() {
                 *b = queue.pop_front().unwrap_or(0);
             }
-            if let Some((l, r)) = decode_stereo_frame(&frame_bytes, channels, &sample_type) {
+            if let Some((l, r)) = decode_stereo_frame(&frame_bytes, channels, sample_type) {
                 pipeline.push_stereo(l, r)?;
             }
             for frame in pipeline.drain_frames() {
@@ -287,7 +263,7 @@ fn capture_session(
                         }
                     }
                     Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
-                        audio_client.stop_stream()?;
+                        session.stop().map_err(anyhow::Error::msg)?;
                         return Ok(());
                     }
                 }
@@ -319,18 +295,22 @@ fn capture_session(
                 }
             }
         }
-        if h_event.wait_for_event(50).is_err() && queue.is_empty() {
+        if !session.wait_ms(50) && queue.is_empty() {
             thread::sleep(Duration::from_millis(2));
         }
     }
-    audio_client.stop_stream()?;
+    session.stop().map_err(anyhow::Error::msg)?;
     Ok(())
 }
 
-pub(crate) fn decode_stereo_frame(raw: &[u8], channels: usize, sample_type: &SampleType) -> Option<(f32, f32)> {
+pub(crate) fn decode_stereo_frame(
+    raw: &[u8],
+    channels: usize,
+    sample_type: SampleKind,
+) -> Option<(f32, f32)> {
     let mut samples = Vec::with_capacity(channels);
     match sample_type {
-        SampleType::Float => {
+        SampleKind::Float => {
             if raw.len() < channels * 4 {
                 return None;
             }
@@ -339,7 +319,7 @@ pub(crate) fn decode_stereo_frame(raw: &[u8], channels: usize, sample_type: &Sam
                 samples.push(f32::from_le_bytes(raw[off..off + 4].try_into().ok()?));
             }
         }
-        SampleType::Int => {
+        SampleKind::Int => {
             if raw.len() < channels * 2 {
                 return None;
             }
@@ -370,7 +350,7 @@ mod tests {
         let mut raw = Vec::new();
         raw.extend_from_slice(&l.to_le_bytes());
         raw.extend_from_slice(&r.to_le_bytes());
-        let (dl, dr) = decode_stereo_frame(&raw, 2, &SampleType::Float).expect("decode");
+        let (dl, dr) = decode_stereo_frame(&raw, 2, SampleKind::Float).expect("decode");
         assert!((dl - l).abs() < 1e-6);
         assert!((dr - r).abs() < 1e-6);
     }
@@ -379,7 +359,7 @@ mod tests {
     fn decode_float_mono_duplicates_channel() {
         let l = 0.75f32;
         let raw = l.to_le_bytes().to_vec();
-        let (dl, dr) = decode_stereo_frame(&raw, 1, &SampleType::Float).expect("decode");
+        let (dl, dr) = decode_stereo_frame(&raw, 1, SampleKind::Float).expect("decode");
         assert!((dl - l).abs() < 1e-6);
         assert!((dr - l).abs() < 1e-6);
     }
@@ -391,14 +371,14 @@ mod tests {
         let mut raw = Vec::new();
         raw.extend_from_slice(&l_s.to_le_bytes());
         raw.extend_from_slice(&r_s.to_le_bytes());
-        let (dl, dr) = decode_stereo_frame(&raw, 2, &SampleType::Int).expect("decode");
+        let (dl, dr) = decode_stereo_frame(&raw, 2, SampleKind::Int).expect("decode");
         assert!((dl - l_s as f32 / i16::MAX as f32).abs() < 1e-5);
         assert!((dr - r_s as f32 / i16::MAX as f32).abs() < 1e-5);
     }
 
     #[test]
     fn decode_short_buffer_returns_none() {
-        assert!(decode_stereo_frame(&[0u8; 3], 2, &SampleType::Float).is_none());
-        assert!(decode_stereo_frame(&[0u8; 1], 1, &SampleType::Int).is_none());
+        assert!(decode_stereo_frame(&[0u8; 3], 2, SampleKind::Float).is_none());
+        assert!(decode_stereo_frame(&[0u8; 1], 1, SampleKind::Int).is_none());
     }
 }

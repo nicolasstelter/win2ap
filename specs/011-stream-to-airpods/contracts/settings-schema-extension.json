@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://win2ap.local/specs/011-stream-to-airpods/settings-extension",
+  "title": "win2ap settings.json personal listening extension",
+  "description": "Fields added to AppSettings and roomPrefs for 011-stream-to-airpods",
+  "type": "object",
+  "properties": {
+    "listeningGuidanceDismissed": {
+      "type": "boolean",
+      "default": false
+    },
+    "listeningGuidanceShownAt": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "default": null
+    }
+  },
+  "$defs": {
+    "receiverClass": {
+      "type": "string",
+      "enum": ["personal", "room", "unknown"]
+    },
+    "roomPrefsPersonalExtension": {
+      "type": "object",
+      "properties": {
+        "receiverClass": {
+          "$ref": "#/$defs/receiverClass",
+          "default": "unknown"
+        },
+        "userReceiverClass": {
+          "oneOf": [
+            { "$ref": "#/$defs/receiverClass" },
+            { "type": "null" }
+          ],
+          "default": null
+        }
+      }
+    }
+  }
+}

@@ -60,7 +60,11 @@ pub struct PipelineSnapshot {
 }
 
 impl PipelineSnapshot {
-    pub fn from_metrics(metrics: &StreamMetrics, stash_frames: u32, target_stash_frames: u32) -> Self {
+    pub fn from_metrics(
+        metrics: &StreamMetrics,
+        stash_frames: u32,
+        target_stash_frames: u32,
+    ) -> Self {
         Self {
             stash_frames,
             target_stash_frames,
@@ -87,9 +91,8 @@ pub fn classify(snap: &PipelineSnapshot) -> DiagnosisClass {
         return DiagnosisClass::Network;
     }
     if !snap.capture_alive {
-        let frames_in_flight = snap.queue_depth >= 4
-            || snap.pull_fps > 10.0
-            || snap.emit_fps > 10.0;
+        let frames_in_flight =
+            snap.queue_depth >= 4 || snap.pull_fps > 10.0 || snap.emit_fps > 10.0;
         if !frames_in_flight {
             return DiagnosisClass::CaptureStall;
         }
@@ -113,12 +116,14 @@ pub fn classify(snap: &PipelineSnapshot) -> DiagnosisClass {
     }
     if snap.capture_emit_healthy
         && snap.emit_fps > 0.0
-        && (snap.emit_fps < NOMINAL_CAPTURE_FPS * 0.75 || snap.emit_fps > NOMINAL_CAPTURE_FPS * 1.25)
+        && (snap.emit_fps < NOMINAL_CAPTURE_FPS * 0.75
+            || snap.emit_fps > NOMINAL_CAPTURE_FPS * 1.25)
         && stash_low
     {
         return DiagnosisClass::ClockDrift;
     }
-    if snap.capture_emit_healthy && (snap.stash_frames == 0 || snap.underrun_full > 0 && stash_low) {
+    if snap.capture_emit_healthy && (snap.stash_frames == 0 || snap.underrun_full > 0 && stash_low)
+    {
         return DiagnosisClass::PlayoutUnderrun;
     }
     if stash_low && snap.capture_emit_healthy {

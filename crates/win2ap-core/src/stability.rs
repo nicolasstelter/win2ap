@@ -68,9 +68,9 @@ impl StabilityController {
 
     /// Raise machine extra prebuffer during a stressed session (capped per preset).
     pub fn bump_machine_extra_prebuffer(&mut self, profile: &EffectiveStreamProfile, delta: i32) {
-        let max_extra = StabilityCalibration::max_extra_prebuffer_for_preset(&profile.quality_preset);
-        self.machine_extra_prebuffer =
-            (self.machine_extra_prebuffer + delta).clamp(0, max_extra);
+        let max_extra =
+            StabilityCalibration::max_extra_prebuffer_for_preset(&profile.quality_preset);
+        self.machine_extra_prebuffer = (self.machine_extra_prebuffer + delta).clamp(0, max_extra);
     }
 
     pub fn tier(&self) -> u8 {
@@ -87,9 +87,8 @@ impl StabilityController {
 
     /// Sender-side RTP latency stays 0 (TV adds playout delay); tier adjusts PCM depth only.
     pub fn prebuffer_frames(&self) -> i32 {
-        let mut v = self.base_prebuffer_frames
-            + self.machine_extra_prebuffer
-            + self.jitter_margin_frames;
+        let mut v =
+            self.base_prebuffer_frames + self.machine_extra_prebuffer + self.jitter_margin_frames;
         if self.adapt {
             if self.tier >= 2 {
                 v += 4;
@@ -170,7 +169,8 @@ impl StabilityController {
             .filter(|e| e.1 == "reconnecting" && e.0 >= window)
             .count();
 
-        self.tier1_times.retain(|t| now.duration_since(*t) < Duration::from_secs(600));
+        self.tier1_times
+            .retain(|t| now.duration_since(*t) < Duration::from_secs(600));
         let promotions = self.tier1_times.len();
 
         if self.tier < 2 && (reconnects >= 3 || promotions >= 2 || (network >= 2 && underruns >= 2))
@@ -184,9 +184,7 @@ impl StabilityController {
             .count();
         let low_stash_tier_gate = if self.aggressive_adapt { 2 } else { 3 };
         if self.tier < 1
-            && (local >= 4
-                || underruns >= 2
-                || low_stash_stress >= low_stash_tier_gate)
+            && (local >= 4 || underruns >= 2 || low_stash_stress >= low_stash_tier_gate)
         {
             self.tier1_times.push(now);
             return self.apply_tier(1);
@@ -198,7 +196,11 @@ impl StabilityController {
         None
     }
 
-    pub fn evaluate_tier_down(&mut self, metrics: &StreamMetrics, stash_frames: u32) -> Option<String> {
+    pub fn evaluate_tier_down(
+        &mut self,
+        metrics: &StreamMetrics,
+        stash_frames: u32,
+    ) -> Option<String> {
         if !self.adapt || self.tier == 0 {
             return None;
         }
@@ -219,7 +221,10 @@ impl StabilityController {
             if self.calm_since.is_none() {
                 self.calm_since = Some(now);
             }
-            if self.calm_since.is_some_and(|s| now.duration_since(s) >= Duration::from_secs(180)) {
+            if self
+                .calm_since
+                .is_some_and(|s| now.duration_since(s) >= Duration::from_secs(180))
+            {
                 self.calm_since = None;
                 return self.apply_tier(self.tier - 1);
             }

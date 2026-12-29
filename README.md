@@ -12,6 +12,7 @@ Maintainers publish installers by pushing a version tag (e.g. `v0.2.0`) matching
 
 - Windows 10 1809+ (64-bit)
 - [Rust toolchain](https://rustup.rs/) 1.89+ (to build)
+- **iopp** checkout at `../../coding/iopp` relative to this repo (provides `iopp_ap`; same parent as `win2airplay` under your `dev` tree)
 - PC and receiver on the same LAN
 - **[VB-Audio Virtual Cable](https://vb-audio.com/Cable/)** recommended (default routing mode switches Windows output to the cable and captures it)
 
@@ -31,7 +32,7 @@ After upgrading from older C#/Node builds, **re-pair receivers once** (pairings 
 
 ## Usage
 
-Double-click `target\release\win2ap.exe` for the tray app.
+Double-click `target\release\win2ap.exe` for the tray app. Discovery, pairing, and streaming use **AirPlay 2** on your LAN.
 
 **Left-click** the notification-area icon to start streaming (uses your last receiver, or the only device found). **Right-click** for **Stream to…**, **Stop streaming**, and **Settings…**.
 
@@ -50,7 +51,7 @@ CLI:
 Logs: `%LOCALAPPDATA%\win2ap\stream.log`  
 Settings: `%LOCALAPPDATA%\win2ap\settings.json`
 
-While streaming, the log records `[health] episode=…` lines (backpressure, underruns with silence padding, capture starvation, tier changes, reconnects). Each session ends with a `session summary:` line of counters. Field reference: [`specs/002-iphone-stream-stability/contracts/stream-health-log.md`](specs/002-iphone-stream-stability/contracts/stream-health-log.md).
+While streaming, the log records `[health] episode=…` lines (backpressure, underruns with silence padding, capture starvation, tier changes, reconnects). Each session ends with a `session summary:` line of counters. Field reference: [`specs/006-iphone-like-auto-stream/contracts/stream-health-log.md`](specs/006-iphone-like-auto-stream/contracts/stream-health-log.md).
 
 ### Streaming quality
 
@@ -67,9 +68,9 @@ Default **balanced** preset auto-tunes buffering per PC (`stabilityCalibration` 
 
 Before treating a build as production-ready on your LAN, run [`specs/006-iphone-like-auto-stream/contracts/stability-benchmark.md`](specs/006-iphone-like-auto-stream/contracts/stability-benchmark.md) (iPhone A/B + calibration Procedure E). Quick validation: [`specs/006-iphone-like-auto-stream/quickstart.md`](specs/006-iphone-like-auto-stream/quickstart.md).
 
-### AirPlay spike
+### AirPlay 2 spike
 
-See [`docs/SPIKE.md`](docs/SPIKE.md) and `cargo run -p ap2_spike -- <host>` for pairing-only checks.
+See [`docs/SPIKE.md`](docs/SPIKE.md) and `cargo run -p ap2_spike -- <host>` for AirPlay 2 pairing-only checks.
 
 ## Development
 
@@ -79,6 +80,8 @@ cargo build --release -p win2ap
 ```
 
 Integration-style tests live under `crates/win2ap-core/tests/` (profile resolver, credentials, settings I/O).
+
+Contributor docs: [architecture](docs/architecture.md), [taxonomy](docs/taxonomy.md), [glossary](docs/glossary.md).
 
 ## License
 

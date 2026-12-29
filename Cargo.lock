@@ -41,6 +41,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -150,7 +151,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "x11rb",
 ]
 
@@ -1100,7 +1101,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2031,6 +2032,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "iopp_alac"
+version = "0.1.0"
+dependencies = [
+ "iopp_wasapi",
+]
+
+[[package]]
+name = "iopp_ap"
+version = "0.1.0"
+dependencies = [
+ "iopp_alac",
+ "iopp_core",
+ "iopp_hap",
+ "iopp_mdns",
+ "iopp_ntp",
+ "iopp_rtp",
+ "iopp_rtsp",
+ "iopp_wasapi",
+]
+
+[[package]]
+name = "iopp_core"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "iopp_hap"
+version = "0.1.0"
+
+[[package]]
+name = "iopp_mdns"
+version = "0.1.0"
+
+[[package]]
+name = "iopp_ntp"
+version = "0.1.0"
+
+[[package]]
+name = "iopp_rtp"
+version = "0.1.0"
+
+[[package]]
+name = "iopp_rtsp"
+version = "0.1.0"
+dependencies = [
+ "iopp_core",
+]
+
+[[package]]
+name = "iopp_wasapi"
+version = "0.1.0"
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2548,7 +2604,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3294,7 +3350,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash",
  "rustls",
- "socket2 0.6.7",
+ "socket2 0.5.10",
  "thiserror 2.0.24",
  "tokio",
  "tracing",
@@ -3332,9 +3388,9 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.7",
+ "socket2 0.5.10",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4157,10 +4213,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.7",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4982,6 +5038,7 @@ dependencies = [
  "cidermill-airplay",
  "crossbeam-channel",
  "dirs",
+ "iopp_ap",
  "mdns-sd",
  "parking_lot",
  "rand 0.8.8",
@@ -5350,7 +5407,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
