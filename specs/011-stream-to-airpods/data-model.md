@@ -1,5 +1,7 @@
 # Data Model: Stream to AirPods
 
+Product persistence and orchestration types only — wire pairing unchanged (HAP credentials via `adapters::cidermill`, contract shape `iopp_ap::hap::HapCredential`). See [boundaries.md](./boundaries.md).
+
 ## ReceiverClass
 
 Classification for UX and default streaming profile. Serialized on each `SpeakerPrefs` entry.

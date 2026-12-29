@@ -7,7 +7,20 @@ on:
     branches: [main]
 
 jobs:
+  dependency-versions:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+      - name: Check pinned deps vs upstream (IOPP + crates.io)
+        run: bash scripts/check-dependency-releases.sh
+
   windows:
+    needs: dependency-versions
     runs-on: windows-latest
     defaults:
       run:
@@ -16,10 +29,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: app
-      - uses: actions/checkout@v4
-        with:
-          repository: iopp-kit/project
-          path: coding/iopp
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.89.0

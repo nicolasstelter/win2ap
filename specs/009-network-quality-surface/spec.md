@@ -49,11 +49,11 @@ A user streams to two rooms. Network stress on **Kitchen** does not attribute st
 
 **Why this priority**: 008 multi-room is live; quality must be per receiver.
 
-**Independent Test**: Two-room stream; induce failure on one path (or single-room test with two workers) — log lines carry `room=` when multi-room is active.
+**Independent Test**: Multi-output stream; induce failure on one path (or single-output test with two workers) — log lines carry `output=` when multiple outputs are active.
 
 **Acceptance Scenarios**:
 
-1. **Given** multi-room streaming, **When** `network_stats` is logged, **Then** each line includes the same `room=` convention as other per-room health lines.
+1. **Given** multi-output streaming, **When** `network_stats` is logged, **Then** each line includes the same `output=` convention as other per-output health lines.
 
 ---
 
@@ -88,7 +88,7 @@ Help or the first network hint explains that **statistics show receiver replay a
 - **FR-003**: The product MUST raise **at most one tray notification per cooldown period** per stream when replay request rate exceeds a **documented high threshold**, with plain-language guidance (e.g. try Stable preset, wired LAN).
 - **FR-004**: The product MUST raise a **distinct one-shot tray notification** when unrecoverable replay rate in a window is **greater than zero**, subject to the same cooldown family.
 - **FR-005**: Tray and log copy MUST **not** use raw protocol jargon as the primary user message (rates belong in logs).
-- **FR-006**: Multi-room sessions MUST prefix per-room `network_stats` with **`room=`** when applicable (FR from 008).
+- **FR-006**: Multi-output sessions MUST prefix per-output `network_stats` with **`output=`** when applicable (FR from 008).
 - **FR-007**: Network-quality tray hints MUST be **suppressed** when the user is not actively in the Streaming phase.
 - **FR-008**: Existing health episodes (`rtp_backpressure`, `disconnect`, `reconnecting`) MUST continue to work; network stats **add** visibility without replacing them.
 

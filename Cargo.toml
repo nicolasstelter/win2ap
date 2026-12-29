@@ -36,8 +36,10 @@ windows = { version = "0.59", features = [
 ] }
 wasapi = "0.16"
 cidermill-airplay = "0.11.0"
-# Path from win2ap repo root → ../../coding/iopp (sibling of win2airplay under dev/)
-iopp_ap = { path = "../../coding/iopp/packages/iopp_ap" }
+# IOPP flow stack — products depend on `iopp_ap`; protocol kits are transitive.
+# Optional [patch] in .cargo/config.toml overrides the monorepo checkout for local dev.
+# https://github.com/iopp-kit/project (protocol-kits line).
+iopp_ap = { git = "https://github.com/iopp-kit/project.git", rev = "2fccb198ddcf7390ec18a871ef99d1c7ccb43426" }
 rand = "0.8"
 crossbeam-channel = "0.5"
 parking_lot = "0.12"

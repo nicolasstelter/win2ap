@@ -142,15 +142,20 @@ fn delay_ms_to_latency_frames_spot_values() {
 
 #[test]
 fn stable_preset_rtp_uses_quadruple_packet_floor() {
-    let mut settings = AppSettings::default();
-    settings.playback_delay_ms = 80;
-    settings.streaming_quality_preset = "stable".into();
+    let settings = AppSettings {
+        playback_delay_ms: 80,
+        streaming_quality_preset: "stable".into(),
+        ..Default::default()
+    };
     let stable = StreamingProfileResolver::resolve(&settings, None);
     // ms_to_packets(80) = 11 → stable rtp = max(44, 64) = 64
     assert_eq!(stable.rtp_buffer_packets, 64);
 
-    settings.streaming_quality_preset = "balanced".into();
-    let balanced = StreamingProfileResolver::resolve(&settings, None);
+    let balanced_settings = AppSettings {
+        streaming_quality_preset: "balanced".into(),
+        ..settings
+    };
+    let balanced = StreamingProfileResolver::resolve(&balanced_settings, None);
     assert_eq!(balanced.rtp_buffer_packets, 120);
     assert_eq!(stable.prebuffer_frames, 11);
     assert_eq!(balanced.prebuffer_frames, 7);
@@ -158,9 +163,11 @@ fn stable_preset_rtp_uses_quadruple_packet_floor() {
 
 #[test]
 fn fidelity_rtp_matches_packet_count_for_delay() {
-    let mut settings = AppSettings::default();
-    settings.streaming_quality_preset = "fidelity".into();
-    settings.playback_delay_ms = 200;
+    let settings = AppSettings {
+        streaming_quality_preset: "fidelity".into(),
+        playback_delay_ms: 200,
+        ..Default::default()
+    };
     let p = StreamingProfileResolver::resolve(&settings, None);
     // ms_to_packets(200) = ceil(200/1000 * 44100/352) = 26
     assert_eq!(p.rtp_buffer_packets, 26);
@@ -169,9 +176,11 @@ fn fidelity_rtp_matches_packet_count_for_delay() {
 
 #[test]
 fn summary_line_includes_sources() {
-    let mut settings = AppSettings::default();
-    settings.playback_delay_ms = 80;
-    settings.streaming_quality_preset = "balanced".into();
+    let settings = AppSettings {
+        playback_delay_ms: 80,
+        streaming_quality_preset: "balanced".into(),
+        ..Default::default()
+    };
     let p = StreamingProfileResolver::resolve(&settings, None);
     let line = p.summary_line();
     assert!(line.contains("balanced"));

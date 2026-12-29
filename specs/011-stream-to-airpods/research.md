@@ -20,9 +20,11 @@
 | Native Windows Bluetooth streaming in win2ap | **Rejected.** Out of spec assumption (“native Bluetooth … out of scope”). Would duplicate OS routing and break single-capture AirPlay model. |
 | Stream via iPhone/Mac relay only | **Documented, not coded.** Spec already assumes AirPods may appear only when Apple relays advertise on LAN; no new protocol. |
 
-## Decision: Personal listening uses existing AirPlay sender + profile bias
+## Decision: Personal listening uses existing outbound stack (IOPP + adapters)
 
-**Rationale**: FR-003 and FR-005 require headphone-friendly timing without a second protocol. `StreamingProfileResolver` already maps **fidelity** → responsive (lower delay) and **stable** → smooth. Personal-class receivers should default to **fidelity** intent when the user has no per-room override (aligns with [docs/glossary.md](../../docs/glossary.md)).
+**Rationale**: FR-001/FR-002 require the same RAOP send path as HomePod/TV. win2ap already routes outbound audio through **orchestration** → **`iopp_ap` contracts** → **`adapters::cidermill_outbound`** → cidermill ([architecture.md](../../docs/architecture.md)). 011 must not add vendor imports or adapter branches; only **profile resolution** and **discovery metadata** change.
+
+**Rationale (timing)**: FR-003 needs headphone-friendly timing without a second protocol. `StreamingProfileResolver` maps **fidelity** → responsive. Personal-class speakers default to **fidelity** when the speaker row has no per-target override (see [glossary](../../docs/glossary.md)).
 
 **Alternatives considered**:
 
@@ -31,7 +33,7 @@
 
 ## Decision: Classify receivers heuristically from discovery metadata
 
-**Rationale**: FR-007 needs badges in Stream to… mDNS `RaopReceiver` already exposes `name` and `txt`. v1 classifier:
+**Rationale**: FR-007 needs badges in Stream to… Discovery already materializes **`RaopReceiver`** from **`iopp_ap::mdns`** browse via `adapters::mdns` (`discovery.rs`). Classifier is **product orchestration** (not a new kit type in iopp v1). v1 heuristic:
 
 - **Personal** if display name matches case-insensitive patterns: `AirPods`, `Beats`, `Powerbeats`, `Beats Fit`, `Beats Studio` (extend list in code + contract).
 - **Room** if name matches `Apple TV`, `HomePod`, or common TV vendor tokens (optional, for sorting only).

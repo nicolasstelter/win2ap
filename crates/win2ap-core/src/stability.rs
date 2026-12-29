@@ -2,7 +2,10 @@ use crate::calibration::StabilityCalibration;
 use crate::health::HealthEpisode;
 use crate::profile::EffectiveStreamProfile;
 use crate::stream_metrics::StreamMetrics;
+use iopp_ap::Backoff;
 use std::time::{Duration, Instant};
+
+const RECONNECT_BACKOFF: Backoff = Backoff::new(Duration::from_millis(750), Duration::from_secs(8));
 
 const PCM_FRAME_BYTES: usize = 352 * 2 * 2;
 const NOMINAL_FRAME_MS: f32 = 8.0;
@@ -115,13 +118,7 @@ impl StabilityController {
                 }
             })
             .unwrap_or(0);
-        let tier_pad = if self.tier >= 2 {
-            6
-        } else if self.tier >= 1 {
-            4
-        } else {
-            4
-        };
+        let tier_pad = if self.tier >= 2 { 6 } else { 4 };
         tier_pad.max(from_capture)
     }
 
@@ -243,9 +240,9 @@ impl StabilityController {
     }
 
     pub fn reconnect_delay_ms(&self) -> u64 {
-        let exp = self.reconnect_attempt.min(4);
-        let delay = 750.0 * 2f64.powi(exp as i32);
-        delay.min(8000.0) as u64
+        RECONNECT_BACKOFF
+            .delay(self.reconnect_attempt.saturating_add(1), None)
+            .as_millis() as u64
     }
 
     pub fn next_reconnect_attempt(&mut self) -> u32 {

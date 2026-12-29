@@ -45,6 +45,7 @@ impl HealthEpisode {
     }
 }
 
+#[derive(Default)]
 pub struct HealthCounters {
     pub pcm: u32,
     pub pcm_underrun: u32,
@@ -56,23 +57,6 @@ pub struct HealthCounters {
     pub disconnect: u32,
     pub stability_tier: u32,
     pub tv_pause: u32,
-}
-
-impl Default for HealthCounters {
-    fn default() -> Self {
-        Self {
-            pcm: 0,
-            pcm_underrun: 0,
-            pcm_drop: 0,
-            capture_starvation: 0,
-            stash_backlog: 0,
-            rtp: 0,
-            recovered: 0,
-            disconnect: 0,
-            stability_tier: 0,
-            tv_pause: 0,
-        }
-    }
 }
 
 impl HealthCounters {
@@ -140,8 +124,7 @@ pub fn should_show_in_tray(line: &str) -> bool {
             || line.contains("episode=give_up")
             || line.contains("episode=rtsp_retry")
             || line.contains("episode=tv_pause")
-            || (line.contains("episode=network_stats")
-                && (line.contains("stress=busy") || line.contains("stress=lossy")));
+            || line.contains("episode=network_stats_tray");
     }
     line.starts_with("[stats]")
         || line.starts_with("[debug] audio packet send stats")
@@ -182,7 +165,7 @@ pub fn tray_message_for_health(line: &str) -> Option<String> {
     if line.contains("episode=give_up") {
         return Some("Could not reconnect — stop, then start streaming again.".into());
     }
-    if line.contains("episode=network_stats") {
+    if line.contains("episode=network_stats_tray") {
         if line.contains("stress=lossy") {
             return Some(
                 "Your speaker asked for audio the stream couldn’t recover — you may have heard a glitch. \
@@ -274,8 +257,11 @@ mod tests {
         assert!(!should_show_in_tray(
             "[health] episode=network_stats detail=rt_req_per_min=1.0 stress=normal"
         ));
-        assert!(should_show_in_tray(
+        assert!(!should_show_in_tray(
             "[health] episode=network_stats detail=rt_req_per_min=10.0 stress=busy"
+        ));
+        assert!(should_show_in_tray(
+            "[health] episode=network_stats_tray detail=stress=busy"
         ));
     }
 

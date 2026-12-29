@@ -4,8 +4,8 @@ use cidermill_airplay::SigningKey;
 use serde::{Deserialize, Serialize};
 use std::fs;
 
-use crate::paths::AppPaths;
 use super::hex::{decode_hex, encode_hex};
+use crate::paths::AppPaths;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct IdentityFile {

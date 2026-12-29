@@ -1,109 +1,108 @@
 # Implementation Plan: Stream to AirPods (Personal Listening)
 
-**Branch**: `011-stream-to-airpods` | **Date**: 2026-12-29 (rev. 2) | **Spec**: [spec.md](./spec.md)
+**Branch**: `011-stream-to-airpods` | **Date**: 2026-12-29 (rev. 3 — IOPP-aligned) | **Spec**: [spec.md](./spec.md)
 
 **Input**: Feature specification from `/specs/011-stream-to-airpods/spec.md`  
-**Dependency question**: [cidermill-apple-ble](https://gitlab.com/timrs2998/cidermill-apple-ble)? **No** — [research.md](./research.md).
+**Boundaries**: [boundaries.md](./boundaries.md)  
+**BLE dependency**: [cidermill-apple-ble](https://gitlab.com/timrs2998/cidermill-apple-ble)? **No** — [research.md](./research.md).
 
 ## Summary
 
-Ship “stream to my AirPods” **on the existing AirPlay send path** (`cidermill-airplay` + `StreamSession` / `capture_hub`). When a personal target appears on the LAN as RAOP, win2ap classifies it, badges it in **Stream to…**, persists metadata on `speakers[]`, and applies a **personal listening default** (responsive **fidelity** when the speaker row has no per-target quality override). When AirPods are **Bluetooth-only** on the PC, show contract copy—no BLE crate, no second transport.
+Ship “stream to my AirPods” **without touching the wire stack**: personal targets that already appear as RAOP peers use the same **outbound path** (capture → `CaptureFanout` → per-speaker worker → `adapters::cidermill_outbound` → LAN). **IOPP** supplies contracts (`iopp_ap::mdns` browse, `wasapi` frame sizing, `hap` credential shapes, `ErrorKind` classification); **011 only adds product orchestration and shell UX**—receiver class heuristics, `speakers[]` metadata, fidelity-biased `profile_for_speaker`, guidance copy, and multi-speaker confirm when mixing personal + room classes.
 
-This is **mostly UX + settings + profile resolution**; sender pairing and RTP are unchanged.
+No new adapter modules, no new vendor crates, no protocol changes.
+
+## IOPP / architecture alignment
+
+```text
+Presentation (win2ap tray/cli/settings)
+    → orchestration (settings, speaker, profile, discovery classify, session logs)
+        → iopp_ap contracts (existing: mDNS PeerRecord, profile math inputs, error kinds)
+            → adapters/* (unchanged for 011)
+                → cidermill-airplay (unchanged)
+```
+
+| Layer | 011 role |
+|-------|----------|
+| **`iopp_ap`** (path: `../../coding/iopp/packages/iopp_ap`) | Discovery already browses via kit `Browse` + `adapters::mdns`; tests may use `PeerRecord`. Profile/stash still keyed to kit frame constants (via `audio::PCM_FRAME_SAMPLES`). |
+| **Orchestration** | **All new logic** lives here: `ReceiverClass`, `classify_receiver`, `profile_for_speaker` personal default, `merge_discovered_receivers` class refresh, mixed-class gate inputs. |
+| **Adapters / cidermill** | **Out of scope** — personal vs room does not change HAP, RTSP, or RTP. |
+| **Shell** | Badges, modals, settings help; calls core APIs only ([boundaries.md](./boundaries.md)). |
+
+Build prerequisite: iopp checkout beside `win2airplay` per [README.md](../../README.md) and CI (`coding/iopp`).
 
 ## Current baseline (repo)
 
-Already landed from **008** / multi-speaker refactor (011 builds on this):
-
 | Area | Location | Relevance to 011 |
 |------|----------|------------------|
-| Per-target prefs | `SpeakerPrefs` in `crates/win2ap-core/src/speaker.rs` | Add `receiverClass` / `userReceiverClass` |
-| Settings blob | `AppSettings.speakers` (`alias = "rooms"` for old JSON) | Guidance flags on `AppSettings` |
-| Per-target profile | `AppSettings::profile_for_speaker` | Inject personal → fidelity default |
-| Discovery merge | `merge_discovered_receivers` | Run classifier on new/updated names |
-| Multi-target stream | `capture_hub`, `session.rs`, tray **Play selected speakers** | FR-008 confirm before multi-target start |
-| Tray menu | `build_menu` in `tray.rs` | Badges, help entry, empty-state guidance |
-| CLI | `stream` resolves profile via `speakers[]` or global | Same confirm skip flag for automation |
+| mDNS discover | `discovery.rs` + `adapters::mdns` + `iopp_ap::mdns` | Classifier reads `RaopReceiver` / `PeerRecord` name + txt |
+| Per-target prefs | `speaker::SpeakerPrefs` | Add `receiverClass` / `userReceiverClass` |
+| Settings | `AppSettings.speakers` (`alias = "rooms"`) | Guidance flags on `AppSettings` |
+| Profile | `profile.rs` + `settings::profile_for_speaker` | Personal → fidelity when no per-speaker override |
+| Send path | `session` → `sender` → `adapters::cidermill_outbound` | Unchanged; credentials via `iopp_ap::hap::HapCredential` |
+| Multi-speaker | `capture_hub`, tray **Play selected speakers** | FR-008 confirm before mixed-class start |
+| Errors | `session` / adapters map to `iopp_ap::ErrorKind` | FR-010 user strings in shell from classified kinds + product copy |
 
-**Not present yet**: `classify_receiver`, `ReceiverClass`, guidance UI, personal+room confirm gate, `profile_for_speaker` personal bias.
+**Not present yet**: `classify_receiver`, guidance UI, mixed-class confirm gate, personal bias in `profile_for_speaker`.
 
 ## Technical Context
 
 **Language/Version**: Rust (edition 2021), Windows x64  
 
-**Primary Dependencies**: `cidermill-airplay`, `mdns-sd`, WASAPI capture (`win2ap-core`), tray/CLI (`win2ap`)  
+**Integration stack**: **`iopp_ap`** (path workspace dep) + **win2ap-core `adapters/`** + **cidermill-airplay** 0.11 (GPL, adapter-only import from orchestration)
 
-**Explicitly excluded**: `cidermill-apple-ble` (no Windows L2CAP, no audio path — see research)
+**Explicitly excluded**: `cidermill-apple-ble`; new direct `cidermill_airplay` / `mdns_sd` imports in orchestration or shell
 
-**Storage**: `%LOCALAPPDATA%\win2ap\settings.json`
+**Storage**: `%LOCALAPPDATA%\win2ap\settings.json` — `speakers[]` class fields; `listeningGuidanceDismissed` (+ optional `listeningGuidanceShownAt`)
 
-- `speakers[]`: `receiverClass`, optional `userReceiverClass` (camelCase; legacy `rooms[]` still deserializes)
-- `listeningGuidanceDismissed`, optional `listeningGuidanceShownAt`
+**Testing**: `cargo test -p win2ap-core` (classifier, profile matrix, merge); no live LAN in default CI ([constitution](../../.specify/memory/constitution.md) **V**); manual [quickstart.md](./quickstart.md)
 
-**Testing**: `cargo test -p win2ap-core` (classifier, `profile_for_speaker` matrix, merge + class freeze); tray/CLI manual [quickstart.md](./quickstart.md)
-
-**Target Platform**: Windows 10 1809+ x64
-
-**Performance / reliability**: Same bar as 006 on personal targets; no extra capture or sessions
-
-**Constraints**: Receive mode remains mutually exclusive with outbound stream; calibration stays **per PC**; max concurrent speakers unchanged
+**Constraints**: Receive mutex unchanged; calibration per PC; max concurrent speakers unchanged
 
 ## Constitution Check
 
 | Gate | Status |
 |------|--------|
-| Single AirPlay stack | Pass |
-| No new GPL dep without streaming value | Pass |
-| `speakers[]` / single-target regression | Pass |
+| **I. Separation** — orchestration free of wire/vendor details | Pass (011 is settings/profile/discovery + shell) |
+| **II. Dependency direction** — no new vendor imports in orchestration/shell | Pass ([boundaries.md](./boundaries.md)) |
+| **III. Core-first** — logic in `win2ap-core` | Pass |
+| **IV. GPL isolation** — no vendor source in MIT tree | Pass |
+| **VI. Observability** — FR-010 via existing health/error classification, not new vendor logging | Pass |
+| **VII. Feature boundaries** document | Pass (`boundaries.md`) |
 | FR-009 honest BT vs AirPlay | Pass |
-| Automated tests | Classifier + profile unit tests; manual quickstart |
 
 ## Implementation phases
 
-Ordered work packages for `/speckit-tasks` (not exhaustive line items).
+### Phase A — Orchestration types & classifier (`win2ap-core`)
 
-### Phase A — Core types & classifier (`win2ap-core`)
-
-1. Add `ReceiverClass` enum (`personal` | `room` | `unknown`) + `classify_receiver(display_name, txt: &[String])` in `discovery.rs` (or `speaker.rs` if preferred to keep discovery pure).
-2. Document name patterns in code and [contracts/personal-listening-limits.md](./contracts/personal-listening-limits.md) appendix (AirPods, Beats*, Powerbeats*, etc.).
-3. Extend `SpeakerPrefs` with `receiver_class` + `user_receiver_class: Option<ReceiverClass>`; serde camelCase; defaults `unknown` / `None`.
-4. Unit tests: known names → class; user override blocks reclassification.
+1. Add `ReceiverClass` + `classify_receiver(name, txt)` in **`speaker.rs`** or **`discovery.rs`** (product heuristic; **not** upstream `iopp_mdns` unless later extracted).
+2. Extend `SpeakerPrefs` (`receiver_class`, `user_receiver_class`); serde camelCase.
+3. Tests: name patterns; `user_receiver_class` freezes auto-updates; optional fixture via `RaopReceiver::to_peer_record()`.
 
 ### Phase B — Settings merge & profile (`win2ap-core`)
 
-1. In `merge_discovered_receivers`: after name update, set `receiver_class` from classifier **unless** `user_receiver_class` is `Some`.
-2. On `SpeakerPrefs::new` from discovery, set initial class from classifier.
-3. Extend `profile_for_speaker`:
-   - If `quality_preset` / `playback_delay_ms` set on speaker → **unchanged** (user wins).
-   - Else if effective class is `personal` → resolve with quality preset **fidelity** (temporary settings view, same pattern as existing per-speaker override).
-   - Else → current global resolver behavior.
-4. Add helper `effective_receiver_class(speaker) -> ReceiverClass` (user override > stored class > unknown).
-5. Unit tests: personal + no override → fidelity; personal + stable override → stable; room → global balanced.
+1. `merge_discovered_receivers`: refresh class when `user_receiver_class` is null.
+2. `effective_receiver_class` helper; `profile_for_speaker` applies **fidelity** for `personal` without per-speaker preset overrides.
+3. Tests only — no adapter mocks required.
 
-### Phase C — Multi-speaker safety gate (`win2ap` + `win2ap-core`)
+### Phase C — Mixed-class gate
 
-1. `selected_stream_targets` or caller computes set of classes among **selected** speakers.
-2. If both `personal` and `room` present and `personalMixedSpeakerWarningAcknowledged` not set for this start:
-   - Tray: modal per [personal-listening-limits.md](./contracts/personal-listening-limits.md).
-   - CLI: require `--accept-personal-room-desync` (name TBD in tasks) for scripted runs; else exit with message pointing at contract.
-3. Do **not** show dialog when only personal or only room/unknown selected.
-4. Reuse existing log line spirit from `session.rs` multi-speaker start; optionally tag when personal included.
+1. Core: helper `selected_speaker_classes(settings) -> …` for tray/CLI.
+2. Shell: confirm dialog + CLI `--accept-personal-room-desync` (final name in tasks).
+3. `session` may log one line when personal included in multi-speaker start (product log, not vendor).
 
-### Phase D — Tray & settings UI (`win2ap`)
+### Phase D — Shell UX (`win2ap` only)
 
-1. **Stream to…**: prefix/badge `[Personal]` / `[Room]` when class ≠ `unknown`; sort personal entries earlier optional P3.
-2. Empty receiver list or first-run: show [listening-guidance.md](./contracts/listening-guidance.md) unless `listeningGuidanceDismissed`; link **Why don’t I see my AirPods?** always in Settings.
-3. Settings → Multi-speaker list: optional class override dropdown; short personal listening blurb.
-4. FR-010: map common sender errors to strings in [personal-listening-limits.md](./contracts/personal-listening-limits.md) (tray balloon / status).
-5. `win2ap discover`: optional `--verbose` or always print inferred class for QA (implementation choice in tasks).
+1. Tray menu badges; guidance per [listening-guidance.md](./contracts/listening-guidance.md).
+2. Settings class override + help.
+3. FR-010: map `ErrorKind` / status strings already surfaced by session to [personal-listening-limits.md](./contracts/personal-listening-limits.md) copy in tray/settings.
+4. `discover` output may print inferred class (core helper, CLI prints).
 
-### Phase E — Docs & schema
+### Phase E — Artifacts
 
-1. Keep [contracts/settings-schema-extension.json](./contracts/settings-schema-extension.json) in sync with `SpeakerPrefs` fields.
-2. Update [data-model.md](./data-model.md) if field names drift.
-3. [quickstart.md](./quickstart.md) paths use `speakers` in settings file examples.
+Sync contracts, [data-model.md](./data-model.md), [quickstart.md](./quickstart.md) (include iopp path prerequisite).
 
-**Out of scope for 011**: Bluetooth render routing, BLE scan, changes to `cidermill-airplay`, receive mode behavior.
+**Out of scope**: adapter changes, iopp kit API additions, cidermill-iopp compat proposals, BLE.
 
 ## Project Structure
 
@@ -111,46 +110,46 @@ Ordered work packages for `/speckit-tasks` (not exhaustive line items).
 
 ```text
 specs/011-stream-to-airpods/
-├── plan.md                 # this file
+├── plan.md
+├── boundaries.md           # allowed imports (constitution VII)
 ├── research.md
 ├── data-model.md
 ├── quickstart.md
 ├── contracts/
-└── tasks.md                # /speckit-tasks
+└── tasks.md
 ```
 
 ### Source touch map
 
 ```text
 crates/win2ap-core/src/
-├── discovery.rs            # classify_receiver (new)
-├── speaker.rs                # ReceiverClass, SpeakerPrefs fields
-├── settings.rs               # merge_discovered_receivers, profile_for_speaker, guidance fields
-├── session.rs                # optional log copy when personal in multi-target
-└── sender.rs                 # no protocol changes expected
+├── discovery.rs            # classify may live here or speaker.rs
+├── speaker.rs
+├── settings.rs
+├── profile.rs              # if resolver tweak needed beyond profile_for_speaker
+├── session.rs              # optional log line only
+└── adapters/               # NO 011 edits
 
 crates/win2ap/src/
-├── tray.rs                   # badges, guidance, confirm dialog, merge on refresh
-├── cli.rs                    # accept flag for mixed personal+room
-└── ui/settings.rs            # class override, help panel
+├── tray.rs
+├── cli.rs
+└── ui/settings.rs
 ```
-
-**Structure decision**: No new crates; no `cidermill-apple-ble` in `Cargo.toml`.
 
 ## Complexity Tracking
 
-None — metadata and UX on existing multi-speaker engine.
+None.
 
 ## Phase 0 / Phase 1 artifacts
 
 | Artifact | Path |
 |----------|------|
-| Research (incl. apple-ble) | [research.md](./research.md) |
+| Boundaries | [boundaries.md](./boundaries.md) |
+| Research | [research.md](./research.md) |
 | Data model | [data-model.md](./data-model.md) |
-| Settings extension | [contracts/settings-schema-extension.json](./contracts/settings-schema-extension.json) |
-| Copy | [contracts/listening-guidance.md](./contracts/listening-guidance.md), [contracts/personal-listening-limits.md](./contracts/personal-listening-limits.md) |
+| Contracts | `contracts/*` |
 | QA | [quickstart.md](./quickstart.md) |
 
 ## Phase 2
 
-Run `/speckit-tasks` to generate [tasks.md](./tasks.md).
+`/speckit-tasks` → [tasks.md](./tasks.md).

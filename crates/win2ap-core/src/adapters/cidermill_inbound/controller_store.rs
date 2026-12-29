@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 
-use crate::paths::AppPaths;
 use super::hex::{decode_hex, encode_hex};
+use crate::paths::AppPaths;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct ControllerFile {

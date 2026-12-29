@@ -50,7 +50,10 @@ impl eframe::App for PinDialog {
             ui.label(format!("Enter the 4-digit code on {}", self.receiver_name));
             ui.text_edit_singleline(&mut self.pin);
             ui.horizontal(|ui| {
-                if ui.button("OK").clicked() && self.pin.trim().len() == 4 {
+                if ui.button("OK").clicked()
+                    && self.pin.trim().len() == 4
+                    && self.pin.trim().chars().all(|c| c.is_ascii_digit())
+                {
                     let pin = self.pin.trim().to_string();
                     if let Some(tx) = self.tx.take() {
                         let _ = tx.send(Some(pin));

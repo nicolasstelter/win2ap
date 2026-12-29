@@ -1,5 +1,6 @@
 use crate::adapters::mdns::MdnsSd;
-use iopp_ap::mdns::{Browse, RAOP_SERVICE};
+use iopp_ap::mdns::{Browse, BrowseDeadline, RAOP_SERVICE};
+use iopp_ap::{ErrorKind, ProtocolError};
 use std::time::Duration;
 
 #[derive(Debug, Clone)]
@@ -47,8 +48,11 @@ pub async fn discover(timeout: Duration) -> anyhow::Result<Vec<RaopReceiver>> {
     let timeout_copy = timeout;
     let peers = tokio::task::spawn_blocking(move || {
         let mut mdns = MdnsSd::new().map_err(anyhow::Error::msg)?;
-        mdns.browse_for(RAOP_SERVICE, timeout_copy)
-            .map_err(anyhow::Error::msg)
+        match mdns.browse_for(RAOP_SERVICE, BrowseDeadline::new(timeout_copy)) {
+            Ok(peers) => Ok(peers),
+            Err(err) if err.kind() == ErrorKind::Timeout => Ok(Vec::new()),
+            Err(err) => Err(anyhow::anyhow!(err)),
+        }
     })
     .await??;
     let mut list: Vec<_> = peers

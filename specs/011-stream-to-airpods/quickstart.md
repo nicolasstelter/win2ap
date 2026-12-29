@@ -4,6 +4,7 @@ Proves [spec.md](./spec.md) acceptance paths without implementation detail.
 
 ## Prerequisites
 
+- **iopp** repo at `../../coding/iopp` (see [README.md](../../README.md)) — required for `iopp_ap` path dependency in CI and local builds
 - Built or installed `win2ap` (`cargo build --release -p win2ap` or setup.exe)
 - Home LAN; PC Wi‑Fi profile **Private**
 - **Path A**: AirPods (or relay) visible in `win2ap discover`

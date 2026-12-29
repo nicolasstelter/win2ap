@@ -60,9 +60,9 @@ impl CapturePcmPipeline {
         let out = resampler.process(&waves, None)?;
         self.in_l.clear();
         self.in_r.clear();
-        for i in 0..out[0].len() {
-            self.pending.push(f32_to_s16(out[0][i]));
-            self.pending.push(f32_to_s16(out[1][i]));
+        for (&l, &r) in out[0].iter().zip(out[1].iter()) {
+            self.pending.push(f32_to_s16(l));
+            self.pending.push(f32_to_s16(r));
         }
         Ok(())
     }
@@ -79,9 +79,9 @@ impl CapturePcmPipeline {
         let out = resampler.process_partial(Some(&waves), None)?;
         self.in_l.clear();
         self.in_r.clear();
-        for i in 0..out[0].len() {
-            self.pending.push(f32_to_s16(out[0][i]));
-            self.pending.push(f32_to_s16(out[1][i]));
+        for (&l, &r) in out[0].iter().zip(out[1].iter()) {
+            self.pending.push(f32_to_s16(l));
+            self.pending.push(f32_to_s16(r));
         }
         Ok(())
     }

@@ -134,18 +134,6 @@ pub fn fetch_text_url(client: &reqwest::blocking::Client, url: &str) -> Result<S
         .with_context(|| format!("read body from {url}"))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fetch_text_url_rejects_non_https() {
-        let client = http_client().unwrap();
-        let err = fetch_text_url(&client, "http://example.com/x").unwrap_err();
-        assert!(err.to_string().contains("HTTPS"));
-    }
-}
-
 pub fn download_to_path(
     client: &reqwest::blocking::Client,
     url: &str,
@@ -164,4 +152,16 @@ pub fn download_to_path(
         std::fs::File::create(dest).with_context(|| format!("create {}", dest.display()))?;
     std::io::copy(&mut resp, &mut file).with_context(|| format!("write {}", dest.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fetch_text_url_rejects_non_https() {
+        let client = http_client().unwrap();
+        let err = fetch_text_url(&client, "http://example.com/x").unwrap_err();
+        assert!(err.to_string().contains("HTTPS"));
+    }
 }

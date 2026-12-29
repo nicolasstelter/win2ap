@@ -35,6 +35,11 @@ impl AppPaths {
         Self::data_dir().join("receive_controllers.json")
     }
 
+    /// pyatv-compatible JSON store for Apple TV MRP / Companion credentials (013).
+    pub fn atv_mrp_storage_file() -> PathBuf {
+        Self::data_dir().join("atv_mrp.json")
+    }
+
     pub fn pairing_file(host: &str, port: u16) -> PathBuf {
         let safe = format!("{host}_{port}")
             .chars()

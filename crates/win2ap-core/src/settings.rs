@@ -22,6 +22,34 @@ fn default_receive_port() -> u16 {
     7000
 }
 
+/// Apple TV MRP output routing (AirPods over TV Bluetooth). See specs/013-atv-headphone-route.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AtvHeadphoneRouteSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    /// When set, only this `host:port` speaker row is routed (e.g. Heimkino).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_tv_speaker_id: Option<String>,
+    /// MRP `set_output_devices` identifiers (from `atv_route_spike outputs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_device_uids: Vec<String>,
+    /// If true, MRP failure blocks stream start; default soft-fail.
+    #[serde(default)]
+    pub strict: bool,
+}
+
+impl Default for AtvHeadphoneRouteSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            apple_tv_speaker_id: None,
+            output_device_uids: Vec::new(),
+            strict: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum UpdateCheckMode {
@@ -93,6 +121,8 @@ pub struct AppSettings {
     pub max_concurrent_speakers: u32,
     #[serde(default)]
     pub receive: ReceiveSettings,
+    #[serde(default)]
+    pub atv_headphone_route: AtvHeadphoneRouteSettings,
 }
 
 fn default_max_speakers() -> u32 {

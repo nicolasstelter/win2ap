@@ -12,7 +12,7 @@
 With multi-room (008):
 
 ```text
-[health] room=Kitchen episode=network_stats detail=...
+[health] output=Kitchen episode=network_stats detail=...
 ```
 
 ## Fields
@@ -27,9 +27,20 @@ With multi-room (008):
 
 ## Tray
 
-`tray_message_for_health` maps:
+Tray hints use a separate line after the 5-minute cooldown gate in the sender:
 
-- `stress=busy` → busy Wi‑Fi hint (cooldown in sender)
-- `stress=lossy` → glitch-risk hint
+```text
+[health] episode=network_stats_tray detail=stress=busy
+```
 
-`should_show_in_tray`: include `episode=network_stats` only when `stress=busy` or `stress=lossy`.
+`tray_message_for_health` maps `network_stats_tray` (`stress=busy` / `stress=lossy`) to plain-language balloons.
+
+`episode=network_stats` (full rates) is **log-only** for support; it does not drive the tray.
+
+When `stress` is `busy` or `lossy`, also log one diagnostic line per sample:
+
+```text
+[health] episode=network_stats_diag detail=packets_built_per_min=… sync_per_min=… packets_requested_per_min=… displaced_per_min=… replies_queued=… control_other_per_min=… control_foreign_per_min=… skipped_per_min=…
+```
+
+Log-only; not counted in session `health_*` counters or tray.

@@ -2,7 +2,7 @@ use std::path::Path;
 use windows::core::PCWSTR;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_READ, REG_SZ, REG_OPEN_CREATE_OPTIONS,
+    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_OPEN_CREATE_OPTIONS, REG_SZ,
 };
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -167,7 +167,10 @@ mod startup_path_tests {
 
     #[test]
     fn unquote_strips_surrounding_double_quotes() {
-        assert_eq!(unquote(r#""C:\Program Files\win2ap.exe""#), r"C:\Program Files\win2ap.exe");
+        assert_eq!(
+            unquote(r#""C:\Program Files\win2ap.exe""#),
+            r"C:\Program Files\win2ap.exe"
+        );
     }
 
     #[test]

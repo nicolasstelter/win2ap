@@ -3,17 +3,17 @@
 **Feature**: `008-multi-room-airplay` (multi-speaker streaming)  
 **Extends**: [006 stream-health-log](../../006-iphone-like-auto-stream/contracts/stream-health-log.md)
 
-## Speaker tagging
+## Output tagging
 
-When more than one speaker may be active, each `[health]` line MUST include:
+When more than one output may be active, each `[health]` line MUST include:
 
 ```text
-[health] speaker=<displayName or id> episode=<kind> detail=<...>
+[health] output=<displayName or id> episode=<kind> detail=<...>
 ```
 
-`speaker=` MUST be stable for the session (prefer `id` in logs if display name duplicates). Legacy logs may use `room=`; parsers should accept both.
+`output=` MUST be stable for the session (prefer `id` in logs if display name duplicates). Legacy logs may use `speaker=` or `room=`; parsers should accept all three.
 
-## Coordinator events (no speaker tag)
+## Coordinator events (no output tag)
 
 | episode | When |
 |---------|------|
@@ -23,7 +23,7 @@ When more than one speaker may be active, each `[health]` line MUST include:
 
 ## Per-speaker episodes
 
-All episode kinds from 006 may appear with a `speaker=` prefix. Additional kinds:
+All episode kinds from 006 may appear with an `output=` prefix. Additional kinds:
 
 | episode | Meaning |
 |---------|---------|
@@ -40,7 +40,7 @@ Tray-visible subset: inherit 006 `should_show_in_tray` per speaker; prefix tray 
 
 On multi-speaker stop, log either:
 
-- One line per speaker: `session summary speaker=<id> ...`, or
+- One line per output: `session summary output=<id> ...`, or
 - One aggregate line with `speakers=N` and worst-case metrics.
 
 Must include per-speaker `health_*` counters when available. Implementation today: one aggregate summary per `StreamSession::stop`.

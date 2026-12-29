@@ -1,4 +1,4 @@
-use iopp_ap::ntp::{Clock, Follow, NtpTimestamp};
+use iopp_ap::ntp::{Clock, Follow, NtpError, NtpTimestamp};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct HostClock;
@@ -29,7 +29,7 @@ impl Default for LastStamp {
 }
 
 impl Follow for LastStamp {
-    fn observe(&mut self, remote: NtpTimestamp) -> Result<(), String> {
+    fn observe(&mut self, remote: NtpTimestamp) -> Result<(), NtpError> {
         self.last = Some(remote);
         Ok(())
     }

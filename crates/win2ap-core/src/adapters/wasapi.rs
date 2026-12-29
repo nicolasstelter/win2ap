@@ -1,17 +1,17 @@
 //! WASAPI adapter: device listing, capture sessions, and render sessions.
 
-use iopp_ap::wasapi::{CaptureDevice, DeviceList, MixInfo, RenderDevice, SampleKind};
+use iopp_ap::wasapi::{CaptureDevice, DeviceList, MixInfo, RenderDevice, SampleKind, WasapiError};
 use std::collections::VecDeque;
 
 pub struct WasapiHost;
 
 impl DeviceList for WasapiHost {
-    fn list_render_devices(&self) -> Result<Vec<RenderDevice>, String> {
-        list_render_devices()
+    fn list_render_devices(&self) -> Result<Vec<RenderDevice>, WasapiError> {
+        list_render_devices().map_err(WasapiError::adapter)
     }
 
-    fn list_capture_devices(&self) -> Result<Vec<CaptureDevice>, String> {
-        list_capture_devices()
+    fn list_capture_devices(&self) -> Result<Vec<CaptureDevice>, WasapiError> {
+        list_capture_devices().map_err(WasapiError::adapter)
     }
 }
 

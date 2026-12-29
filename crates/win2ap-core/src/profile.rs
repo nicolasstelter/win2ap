@@ -205,8 +205,10 @@ mod tests {
 
     #[test]
     fn fidelity_no_adapt() {
-        let mut s = AppSettings::default();
-        s.streaming_quality_preset = "fidelity".into();
+        let s = AppSettings {
+            streaming_quality_preset: "fidelity".into(),
+            ..Default::default()
+        };
         let p = StreamingProfileResolver::resolve(&s, None);
         assert_eq!(p.prebuffer_frames, 1);
         assert!(!p.stability_adapt);

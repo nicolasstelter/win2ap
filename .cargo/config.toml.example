@@ -1,0 +1,16 @@
+# Optional: patch the pinned IOPP git stack to a local monorepo checkout.
+# Copy to config.toml (gitignored) beside this file.
+#
+# Path is relative to this workspace (win2ap repo root):
+#   ../../coding/iopp/packages/<crate>
+
+[patch."https://github.com/iopp-kit/project.git"]
+iopp_ap = { path = "../../coding/iopp/packages/iopp_ap" }
+iopp_alac = { path = "../../coding/iopp/packages/iopp_alac" }
+iopp_core = { path = "../../coding/iopp/packages/iopp_core" }
+iopp_hap = { path = "../../coding/iopp/packages/iopp_hap" }
+iopp_mdns = { path = "../../coding/iopp/packages/iopp_mdns" }
+iopp_ntp = { path = "../../coding/iopp/packages/iopp_ntp" }
+iopp_rtp = { path = "../../coding/iopp/packages/iopp_rtp" }
+iopp_rtsp = { path = "../../coding/iopp/packages/iopp_rtsp" }
+iopp_wasapi = { path = "../../coding/iopp/packages/iopp_wasapi" }

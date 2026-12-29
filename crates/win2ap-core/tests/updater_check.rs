@@ -60,8 +60,10 @@ fn newer_manifest_marks_update_available() {
 fn current_manifest_clears_stale_offer() {
     with_data_dir(|| {
         let current = running_version().to_string();
-        let mut settings = AppSettings::default();
-        settings.update_offered_version = Some("99.0.0".into());
+        let mut settings = AppSettings {
+            update_offered_version: Some("99.0.0".into()),
+            ..Default::default()
+        };
         let result = check_for_update_from_manifest(&mut settings, sample_manifest(&current));
         assert_eq!(result.status, UpdateCheckStatus::UpToDate);
         assert!(settings.update_offered_version.is_none());
@@ -93,8 +95,10 @@ fn fetch_error_json_is_parse_error() {
 
 #[test]
 fn manual_mode_skips_automatic_schedule() {
-    let mut s = AppSettings::default();
-    s.update_check_mode = UpdateCheckMode::Manual;
+    let s = AppSettings {
+        update_check_mode: UpdateCheckMode::Manual,
+        ..Default::default()
+    };
     assert!(!should_run_automatic_check(&s));
 }
 
@@ -116,8 +120,10 @@ fn automatic_runs_after_24h_without_failures() {
 
 #[test]
 fn backoff_delays_after_three_failures() {
-    let mut s = AppSettings::default();
-    s.update_failure_streak = 3;
-    s.update_last_check_at = Some(Utc::now().to_rfc3339());
+    let s = AppSettings {
+        update_failure_streak: 3,
+        update_last_check_at: Some(Utc::now().to_rfc3339()),
+        ..Default::default()
+    };
     assert!(!should_run_automatic_check(&s));
 }

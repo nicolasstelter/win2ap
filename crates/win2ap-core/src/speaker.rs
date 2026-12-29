@@ -49,10 +49,10 @@ pub fn speaker_id(host: &str, port: u16) -> String {
     format!("{host}:{port}")
 }
 
-pub fn log_speaker_tag(display_name: &str, line: &str) -> String {
+pub fn log_output_tag(display_name: &str, line: &str) -> String {
     if line.starts_with("[health]") {
         let rest = line.strip_prefix("[health]").unwrap_or(line).trim_start();
-        format!("[health] speaker={display_name} {rest}")
+        format!("[health] output={display_name} {rest}")
     } else {
         format!("[{display_name}] {line}")
     }
@@ -69,8 +69,8 @@ mod tests {
 
     #[test]
     fn health_tag_inserted() {
-        let t = log_speaker_tag("Kitchen", "[health] episode=disconnect");
-        assert!(t.contains("speaker=Kitchen"));
+        let t = log_output_tag("Kitchen", "[health] episode=disconnect");
+        assert!(t.contains("output=Kitchen"));
         assert!(t.contains("episode=disconnect"));
     }
 }

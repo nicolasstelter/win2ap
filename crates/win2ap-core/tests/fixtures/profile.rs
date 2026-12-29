@@ -21,9 +21,11 @@ pub struct ProfileResolveCase {
 
 impl ProfileResolveCase {
     pub fn resolve(&self) -> EffectiveStreamProfile {
-        let mut settings = AppSettings::default();
-        settings.playback_delay_ms = self.settings_delay_ms;
-        settings.streaming_quality_preset = self.settings_preset.to_string();
+        let settings = AppSettings {
+            playback_delay_ms: self.settings_delay_ms,
+            streaming_quality_preset: self.settings_preset.to_string(),
+            ..Default::default()
+        };
 
         let cli = match (self.cli_delay_ms, self.cli_quality) {
             (None, None) => None,

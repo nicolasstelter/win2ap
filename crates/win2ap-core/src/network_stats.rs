@@ -1,32 +1,54 @@
-use crate::adapters::cidermill::SendReplayStats;
+use iopp_ap::rtp::{
+    format_push_carriage_detail, format_push_carriage_diagnostic_detail, CarriageStress,
+    PushCarriageRates, PushCarriageSampler, ReplayCounters, DEFAULT_SAMPLE_INTERVAL,
+};
 use std::time::{Duration, Instant};
 
-const SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
 const TRAY_COOLDOWN: Duration = Duration::from_secs(300);
-/// Receiver replay requests per minute at or above this → `busy` (if no unrecoverable).
-pub const BUSY_RT_REQ_PER_MIN: f64 = 8.0;
-/// At or above this → `lossy` even without unavailable.
-pub const LOSSY_RT_REQ_PER_MIN: f64 = 20.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NetworkStress {
-    Normal,
-    Busy,
-    Lossy,
-}
+pub use iopp_ap::rtp::{
+    BUSY_REPLAY_REQ_PER_MIN as BUSY_RT_REQ_PER_MIN,
+    LOSSY_REPLAY_REQ_PER_MIN as LOSSY_RT_REQ_PER_MIN,
+};
 
-#[derive(Debug, Clone, Copy)]
+pub type NetworkStress = CarriageStress;
+
+#[derive(Debug, Clone)]
 pub struct NetworkSample {
     pub rt_req_per_min: f64,
     pub unavailable_per_min: f64,
     pub retransmitted_per_min: f64,
     pub over_budget_per_min: f64,
     pub stress: NetworkStress,
+    /// Extra RTP carriage fields when `stress` is `busy` or `lossy` (support / debug).
+    pub diagnostic_detail: Option<String>,
+}
+
+impl NetworkSample {
+    fn from_push_window(window: iopp_ap::rtp::PushCarriageSample) -> Self {
+        let r = window.rates;
+        let diagnostic_detail = if r.stress == CarriageStress::Normal {
+            None
+        } else {
+            Some(format_push_carriage_diagnostic_detail(
+                window.prev,
+                window.current,
+                window.window_secs,
+            ))
+        };
+        Self {
+            rt_req_per_min: r.replay_req_per_min,
+            unavailable_per_min: r.unavailable_per_min,
+            retransmitted_per_min: r.retransmitted_per_min,
+            over_budget_per_min: r.over_budget_per_min,
+            stress: r.stress,
+            diagnostic_detail,
+        }
+    }
 }
 
 pub struct NetworkStatsTracker {
-    baseline: Option<SendReplayStats>,
-    last_sample_at: Option<Instant>,
+    sampler: PushCarriageSampler,
     last_tray_busy: Option<Instant>,
     last_tray_lossy: Option<Instant>,
 }
@@ -40,74 +62,51 @@ impl Default for NetworkStatsTracker {
 impl NetworkStatsTracker {
     pub fn new() -> Self {
         Self {
-            baseline: None,
-            last_sample_at: None,
+            sampler: PushCarriageSampler::new(DEFAULT_SAMPLE_INTERVAL),
             last_tray_busy: None,
             last_tray_lossy: None,
         }
     }
 
     pub fn reset(&mut self) {
-        *self = Self::new();
+        self.sampler.reset();
+        self.last_tray_busy = None;
+        self.last_tray_lossy = None;
     }
 
-    fn delta_u64(current: u64, prev: u64) -> u64 {
-        current.saturating_sub(prev)
-    }
-
-    pub fn maybe_sample(
-        &mut self,
-        current: SendReplayStats,
-        now: Instant,
-    ) -> Option<NetworkSample> {
-        if self.baseline.is_none() {
-            self.baseline = Some(current);
-            self.last_sample_at = Some(now);
-            return None;
-        }
-        let elapsed = self.last_sample_at?;
-        let dt = now.saturating_duration_since(elapsed);
-        if dt < SAMPLE_INTERVAL {
-            return None;
-        }
-        let prev = self.baseline.replace(current).unwrap();
-        self.last_sample_at = Some(now);
-        let mins = (dt.as_secs_f64() / 60.0).max(1.0 / 60.0);
-        let rt_req =
-            Self::delta_u64(current.retransmit_requests, prev.retransmit_requests) as f64 / mins;
-        let unavailable =
-            Self::delta_u64(current.replies_unavailable, prev.replies_unavailable) as f64 / mins;
-        let retransmitted =
-            Self::delta_u64(current.packets_retransmitted, prev.packets_retransmitted) as f64
-                / mins;
-        let over_budget =
-            Self::delta_u64(current.replies_over_budget, prev.replies_over_budget) as f64 / mins;
-        let stress = classify_stress(rt_req, unavailable);
-        Some(NetworkSample {
-            rt_req_per_min: rt_req,
-            unavailable_per_min: unavailable,
-            retransmitted_per_min: retransmitted,
-            over_budget_per_min: over_budget,
-            stress,
-        })
+    pub fn maybe_sample(&mut self, current: ReplayCounters, now: Instant) -> Option<NetworkSample> {
+        self.sampler
+            .maybe_sample(current, now)
+            .map(NetworkSample::from_push_window)
     }
 
     pub fn format_health_line(sample: &NetworkSample) -> String {
-        let stress = match sample.stress {
-            NetworkStress::Normal => "normal",
-            NetworkStress::Busy => "busy",
-            NetworkStress::Lossy => "lossy",
+        let rates = PushCarriageRates {
+            replay_req_per_min: sample.rt_req_per_min,
+            unavailable_per_min: sample.unavailable_per_min,
+            retransmitted_per_min: sample.retransmitted_per_min,
+            over_budget_per_min: sample.over_budget_per_min,
+            stress: sample.stress,
         };
         format!(
-            "[health] episode=network_stats detail=rt_req_per_min={:.1} unavailable_per_min={:.1} retransmitted_per_min={:.1} over_budget_per_min={:.1} stress={stress}",
-            sample.rt_req_per_min,
-            sample.unavailable_per_min,
-            sample.retransmitted_per_min,
-            sample.over_budget_per_min,
+            "[health] episode=network_stats detail={}",
+            format_push_carriage_detail(&rates)
         )
     }
 
-    /// Whether a tray hint should fire for this sample (and update cooldown state).
+    pub fn format_tray_hint_line(sample: &NetworkSample) -> String {
+        format!(
+            "[health] episode=network_stats_tray detail=stress={}",
+            sample.stress.as_str()
+        )
+    }
+
+    pub fn format_diagnostic_line(sample: &NetworkSample) -> Option<String> {
+        sample.diagnostic_detail.as_ref().map(|detail| {
+            format!("[health] episode=network_stats_diag detail={detail}")
+        })
+    }
+
     pub fn should_notify_tray(
         &mut self,
         sample: &NetworkSample,
@@ -140,13 +139,7 @@ impl NetworkStatsTracker {
 }
 
 pub fn classify_stress(rt_req_per_min: f64, unavailable_per_min: f64) -> NetworkStress {
-    if unavailable_per_min > 0.0 || rt_req_per_min >= LOSSY_RT_REQ_PER_MIN {
-        NetworkStress::Lossy
-    } else if rt_req_per_min >= BUSY_RT_REQ_PER_MIN {
-        NetworkStress::Busy
-    } else {
-        NetworkStress::Normal
-    }
+    iopp_ap::rtp::classify_push_carriage_stress(rt_req_per_min, unavailable_per_min)
 }
 
 #[cfg(test)]
@@ -169,10 +162,13 @@ mod tests {
             retransmitted_per_min: 10.0,
             over_budget_per_min: 0.0,
             stress: NetworkStress::Busy,
+            diagnostic_detail: Some("sync_per_min=1.0".into()),
         };
         let line = NetworkStatsTracker::format_health_line(&sample);
         assert!(line.contains("episode=network_stats"));
         assert!(line.contains("stress=busy"));
+        let diag = NetworkStatsTracker::format_diagnostic_line(&sample).expect("diag");
+        assert!(diag.contains("episode=network_stats_diag"));
     }
 
     #[test]
@@ -185,6 +181,7 @@ mod tests {
             retransmitted_per_min: 0.0,
             over_budget_per_min: 0.0,
             stress: NetworkStress::Busy,
+            diagnostic_detail: None,
         };
         assert_eq!(
             t.should_notify_tray(&sample, now),
@@ -194,5 +191,20 @@ mod tests {
             t.should_notify_tray(&sample, now + Duration::from_secs(1)),
             None
         );
+    }
+
+    #[test]
+    fn tray_hint_uses_stress_keyword() {
+        let sample = NetworkSample {
+            rt_req_per_min: 10.0,
+            unavailable_per_min: 0.0,
+            retransmitted_per_min: 0.0,
+            over_budget_per_min: 0.0,
+            stress: NetworkStress::Busy,
+            diagnostic_detail: None,
+        };
+        let hint = NetworkStatsTracker::format_tray_hint_line(&sample);
+        assert!(hint.contains("episode=network_stats_tray"));
+        assert!(hint.contains("stress=busy"));
     }
 }

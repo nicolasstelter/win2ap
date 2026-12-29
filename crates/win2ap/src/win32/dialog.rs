@@ -8,9 +8,7 @@ pub fn error(title: &str, text: &str) {
 
 pub fn confirm(title: &str, text: &str) -> bool {
     use windows::core::PCWSTR;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, MB_ICONQUESTION, MB_YESNO, IDYES,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO};
 
     let text_wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
@@ -27,7 +25,9 @@ pub fn confirm(title: &str, text: &str) -> bool {
 
 fn message(title: &str, text: &str, info: bool) {
     use windows::core::PCWSTR;
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
+    };
 
     let text_wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
@@ -36,7 +36,12 @@ fn message(title: &str, text: &str, info: bool) {
             None,
             PCWSTR::from_raw(text_wide.as_ptr()),
             PCWSTR::from_raw(title_wide.as_ptr()),
-            MB_OK | if info { MB_ICONINFORMATION } else { MB_ICONERROR },
+            MB_OK
+                | if info {
+                    MB_ICONINFORMATION
+                } else {
+                    MB_ICONERROR
+                },
         );
     }
 }

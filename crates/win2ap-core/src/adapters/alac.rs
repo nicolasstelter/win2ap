@@ -1,5 +1,5 @@
 use alac::{Decoder, StreamInfo};
-use iopp_ap::alac::Decode;
+use iopp_ap::alac::{AlacError, Decode};
 use iopp_ap::wasapi::{FramePcm, PCM_FRAME_SAMPLES};
 
 /// Apple ALAC SDP fmtp for 44100 Hz stereo 16-bit, 352 frames (RAOP default).
@@ -20,14 +20,14 @@ impl AlacCodec {
 }
 
 impl Decode for AlacCodec {
-    fn decode(&mut self, payload: &[u8]) -> Result<FramePcm, String> {
+    fn decode(&mut self, payload: &[u8]) -> Result<FramePcm, AlacError> {
         let mut out = [0i16; PCM_FRAME_SAMPLES];
         let decoded = self
             .decoder
             .decode_packet(payload, &mut out)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| AlacError::adapter(e.to_string()))?;
         if decoded.len() != PCM_FRAME_SAMPLES {
-            return Err("decoded frame length mismatch".into());
+            return Err(AlacError::BadLength);
         }
         Ok(out)
     }

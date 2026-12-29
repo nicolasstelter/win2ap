@@ -126,7 +126,10 @@ fn matching_subkeys(current_exe: &Path) -> Vec<String> {
 
 fn open_notify_key(access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> Option<HKEY> {
     let mut hkey = HKEY::default();
-    let path: Vec<u16> = NOTIFY_KEY.encode_utf16().chain(std::iter::once(0)).collect();
+    let path: Vec<u16> = NOTIFY_KEY
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     unsafe {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -143,7 +146,10 @@ fn open_notify_key(access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> O
     Some(hkey)
 }
 
-fn open_subkey(name: &str, access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> Option<HKEY> {
+fn open_subkey(
+    name: &str,
+    access: windows::Win32::System::Registry::REG_SAM_FLAGS,
+) -> Option<HKEY> {
     let mut hkey = HKEY::default();
     let sub = format!("{NOTIFY_KEY}\\{name}");
     let path: Vec<u16> = sub.encode_utf16().chain(std::iter::once(0)).collect();
@@ -261,7 +267,8 @@ fn paths_match(registered: &str, current: &Path) -> bool {
         .zip(current.canonicalize().ok())
         .map(|(a, b)| a == b)
         .unwrap_or_else(|| {
-            reg.to_string_lossy().eq_ignore_ascii_case(&current.to_string_lossy())
+            reg.to_string_lossy()
+                .eq_ignore_ascii_case(&current.to_string_lossy())
         })
 }
 

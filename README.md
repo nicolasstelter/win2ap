@@ -12,7 +12,7 @@ Maintainers publish installers by pushing a version tag (e.g. `v0.2.0`) matching
 
 - Windows 10 1809+ (64-bit)
 - [Rust toolchain](https://rustup.rs/) 1.89+ (to build)
-- **iopp** checkout at `../../coding/iopp` relative to this repo (provides `iopp_ap`; same parent as `win2airplay` under your `dev` tree)
+- **IOPP** flow stack from [iopp-kit/project](https://github.com/iopp-kit/project) (git **`rev`** `2fccb198…`, release **v0.1.1** — see root `Cargo.toml`). Optional local checkout: copy [`.cargo/config.toml.example`](.cargo/config.toml.example) to `.cargo/config.toml` to `[patch]` path deps under `../../coding/iopp`.
 - PC and receiver on the same LAN
 - **[VB-Audio Virtual Cable](https://vb-audio.com/Cable/)** recommended (default routing mode switches Windows output to the cable and captures it)
 

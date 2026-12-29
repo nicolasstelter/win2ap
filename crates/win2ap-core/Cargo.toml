@@ -27,6 +27,12 @@ semver = { workspace = true }
 sha2 = { workspace = true }
 chrono = { workspace = true }
 iopp_ap = { workspace = true }
+pyatv = { git = "https://github.com/SkrOYC/pyatv-rs", optional = true }
+
+[features]
+default = []
+# Apple TV MRP: route audio output to Bluetooth AirPods before RAOP stream (013).
+atv-mrp-route = ["dep:pyatv"]
 
 [dev-dependencies]
 tempfile = "3"

@@ -19,12 +19,7 @@ pub fn window_icon() -> Arc<IconData> {
 fn decode_tray_ico(bytes: &[u8]) -> Result<IconData, image::ImageError> {
     let img = image::load_from_memory(bytes)?.into_rgba8();
     // winit on Windows uses `CreateIcon`, which is unreliable at 256×256; taskbar-sized is enough.
-    let img = image::imageops::resize(
-        &img,
-        32,
-        32,
-        image::imageops::FilterType::Lanczos3,
-    );
+    let img = image::imageops::resize(&img, 32, 32, image::imageops::FilterType::Lanczos3);
     let (width, height) = img.dimensions();
     Ok(IconData {
         rgba: img.into_raw(),

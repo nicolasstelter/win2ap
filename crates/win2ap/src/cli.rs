@@ -4,12 +4,12 @@ use win2ap_core::firewall::{
     launch_firewall_for_receive, launch_firewall_for_receiver, receive_has_inbound_rule,
 };
 use win2ap_core::profile::{StreamProfileOverrides, StreamingProfileResolver};
-use win2ap_core::speaker_id;
 use win2ap_core::session::{
     discover_receivers, test_connection, StreamPhase, StreamSession, StreamTarget,
 };
 use win2ap_core::settings::AppSettings;
-use win2ap_core::{ReceiveService, receive_is_active};
+use win2ap_core::speaker_id;
+use win2ap_core::{receive_is_active, ReceiveService};
 
 pub fn run(args: &[String]) -> i32 {
     if args.is_empty() {
@@ -39,7 +39,13 @@ pub fn run(args: &[String]) -> i32 {
                 Ok(list) => {
                     println!("Found {} receiver(s):", list.len());
                     for r in list {
-                        println!("  [{}:{}] {}  (txt: {} records)", r.host, r.port, r.name, r.txt.len());
+                        println!(
+                            "  [{}:{}] {}  (txt: {} records)",
+                            r.host,
+                            r.port,
+                            r.name,
+                            r.txt.len()
+                        );
                     }
                     0
                 }
@@ -84,13 +90,40 @@ fn stream_with_args(args: &[String]) -> i32 {
     let settings = AppSettings::load();
     let session = Arc::new(StreamSession::new());
     let sub = session.subscribe_logs();
+    let session_pin = Arc::clone(&session);
     std::thread::spawn(move || {
         while let Ok(line) = sub.recv() {
             println!("{line}");
+            if line.contains("NEED_PIN") {
+                match read_cli_pin() {
+                    Some(pin) => {
+                        if session_pin.submit_pin(pin.clone()).is_err() {
+                            let speaker = line
+                                .strip_prefix('[')
+                                .and_then(|rest| rest.split_once(']'))
+                                .map(|(name, _)| name.to_string());
+                            if let Some(name) = speaker {
+                                let settings = AppSettings::load();
+                                if let Some(id) = settings
+                                    .speakers
+                                    .iter()
+                                    .find(|r| r.display_name == name)
+                                    .map(|r| r.id.clone())
+                                {
+                                    let _ = session_pin.submit_pin_for_speaker(&id, pin);
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        let _ = session_pin.stop();
+                    }
+                }
+            }
         }
     });
 
-  for t in &opts.targets {
+    for t in &opts.targets {
         println!(
             "Streaming to {}:{} ({}) — AirPlay 2 + pairing.",
             t.host, t.port, t.name
@@ -358,10 +391,7 @@ fn receive_cmd(args: &[String]) -> i32 {
         let svc = ReceiveService::new();
         let st = svc.status();
         if receive_is_active() {
-            println!(
-                "Receiving as \"{}\" on port {}",
-                st.display_name, st.port
-            );
+            println!("Receiving as \"{}\" on port {}", st.display_name, st.port);
         } else {
             println!("Receive mode: off");
         }
@@ -378,7 +408,9 @@ fn receive_cmd(args: &[String]) -> i32 {
         Ok(()) => {
             if !receive_has_inbound_rule() {
                 let _ = launch_firewall_for_receive();
-                println!("Tip: approve the firewall prompt if Windows shows one (Private network).");
+                println!(
+                    "Tip: approve the firewall prompt if Windows shows one (Private network)."
+                );
             }
             let st = svc.status();
             println!(
@@ -421,6 +453,26 @@ fn firewall_cmd(args: &[String]) -> i32 {
             eprintln!("{e}");
             1
         }
+    }
+}
+
+fn read_cli_pin() -> Option<String> {
+    use std::io::{self, Write};
+    loop {
+        print!("Enter the 4-digit code shown on the Apple TV (empty to cancel): ");
+        let _ = io::stdout().flush();
+        let mut buf = String::new();
+        if io::stdin().read_line(&mut buf).is_err() {
+            return None;
+        }
+        let pin = buf.trim().to_string();
+        if pin.is_empty() {
+            return None;
+        }
+        if pin.len() == 4 && pin.chars().all(|c| c.is_ascii_digit()) {
+            return Some(pin);
+        }
+        eprintln!("PIN must be 4 digits.");
     }
 }
 
@@ -473,13 +525,7 @@ mod parse_stream_args_tests {
     #[test]
     fn port_pin_name_flags() {
         let o = parse_stream_args(&args(&[
-            "tv.local",
-            "--port",
-            "5000",
-            "--pin",
-            "1234",
-            "--name",
-            "Office",
+            "tv.local", "--port", "5000", "--pin", "1234", "--name", "Office",
         ]))
         .expect("parse");
         assert_eq!(o.targets[0].host, "tv.local");
@@ -504,14 +550,8 @@ mod parse_stream_args_tests {
 
     #[test]
     fn delay_and_quality_populate_overrides() {
-        let o = parse_stream_args(&args(&[
-            "h",
-            "--delay-ms",
-            "120",
-            "--quality",
-            "fidelity",
-        ]))
-        .expect("parse");
+        let o = parse_stream_args(&args(&["h", "--delay-ms", "120", "--quality", "fidelity"]))
+            .expect("parse");
         let ov = o.overrides.expect("overrides");
         assert_eq!(ov.delay_ms, Some(120));
         assert_eq!(ov.quality_preset.as_deref(), Some("fidelity"));

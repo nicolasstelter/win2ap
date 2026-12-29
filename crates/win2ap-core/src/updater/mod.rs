@@ -290,8 +290,10 @@ mod tests {
 
     #[test]
     fn backoff_after_three_failures() {
-        let mut s = AppSettings::default();
-        s.update_failure_streak = 3;
+        let mut s = AppSettings {
+            update_failure_streak: 3,
+            ..Default::default()
+        };
         assert!(backoff_hours(3) >= 1.0);
         s.update_last_check_at = Some(Utc::now().to_rfc3339());
         assert!(!should_run_automatic_check(&s));

@@ -17,6 +17,7 @@ publish-*/
 # Added by cargo
 
 /target
+.cargo/config.toml
 
 # Inno installer staging and output (see installer/stage-dist.ps1)
 /dist/

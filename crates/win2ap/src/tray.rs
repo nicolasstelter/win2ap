@@ -3,38 +3,42 @@ use std::process::Child;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent, TrayIconId,
 };
-use std::time::{Duration, Instant};
 
+use std::collections::HashMap;
+use win2ap_core::health::tray_message_for_health;
+use win2ap_core::RaopReceiver;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::WindowId;
 #[cfg(windows)]
-use winit::platform::windows::{EventLoopBuilderExtWindows, WindowAttributesExtWindows, WindowExtWindows};
+use winit::platform::windows::{
+    EventLoopBuilderExtWindows, WindowAttributesExtWindows, WindowExtWindows,
+};
 use winit::window::Window;
-use win2ap_core::health::tray_message_for_health;
-use win2ap_core::RaopReceiver;
-use std::collections::HashMap;
+use winit::window::WindowId;
 
-use win2ap_core::speaker_id;
+use win2ap_core::firewall::{
+    launch_firewall_for_receive, launch_firewall_for_receiver, receive_has_inbound_rule,
+};
 use win2ap_core::session::{
     discover_receivers, test_connection_timeout, StreamPhase, StreamSession, StreamTarget,
 };
-use win2ap_core::firewall::{launch_firewall_for_receive, launch_firewall_for_receiver, receive_has_inbound_rule};
 use win2ap_core::settings::AppSettings;
+use win2ap_core::speaker_id;
 use win2ap_core::updater::{
     apply_update, check_for_update, is_newer_version, running_version, should_run_automatic_check,
     update_check_result_display, updater_available, UpdateCheckResult,
 };
 use win2ap_core::UpdateCheckStatus;
 use win2ap_core::VirtualOutput;
-use win2ap_core::{ReceiveService, receive_is_active};
+use win2ap_core::{receive_is_active, ReceiveService};
 
 use crate::ui;
 use crate::win32::startup;
@@ -313,10 +317,9 @@ fn handle_menu(id: &MenuId, state: &mut TrayState) {
             state.settings.last_receiver_host.as_deref(),
         ) {
             Ok(child) => state.settings_process = Some(child),
-            Err(e) => crate::win32::dialog::error(
-                "win2ap",
-                &format!("Could not open settings:\n{e:#}"),
-            ),
+            Err(e) => {
+                crate::win32::dialog::error("win2ap", &format!("Could not open settings:\n{e:#}"))
+            }
         }
         return;
     }
@@ -391,9 +394,7 @@ fn quick_start_stream(state: &mut TrayState) {
             start_stream(state, r.host.clone(), r.port, r.name.clone());
             return;
         }
-        if let Ok(true) =
-            test_connection_timeout(host, port, Duration::from_secs(3))
-        {
+        if let Ok(true) = test_connection_timeout(host, port, Duration::from_secs(3)) {
             let name = state
                 .settings
                 .last_receiver_name
@@ -486,7 +487,7 @@ fn wire_multi_pin_prompts(session: &Arc<StreamSession>) {
     std::thread::spawn(move || {
         while let Ok(line) = sub.recv() {
             if line.contains("NEED_PIN") {
-                let (speaker_label, speaker_id_opt) = parse_speaker_from_log(&line);
+                let (speaker_label, speaker_id_opt) = parse_output_from_log(&line);
                 if let Some(pin) = ui::pin_prompt::prompt(&speaker_label) {
                     let settings = AppSettings::load();
                     let id = speaker_id_opt.or_else(|| {
@@ -501,13 +502,15 @@ fn wire_multi_pin_prompts(session: &Arc<StreamSession>) {
                     } else {
                         let _ = session_c.submit_pin(pin);
                     }
+                } else {
+                    let _ = session_c.stop();
                 }
             }
         }
     });
 }
 
-fn parse_speaker_from_log(line: &str) -> (String, Option<String>) {
+fn parse_output_from_log(line: &str) -> (String, Option<String>) {
     if let Some(rest) = line.strip_prefix('[') {
         if let Some((name, _)) = rest.split_once(']') {
             if let Some(hostport) = name.split_once(" @ ") {
@@ -517,8 +520,9 @@ fn parse_speaker_from_log(line: &str) -> (String, Option<String>) {
         }
     }
     let tag = line
-        .find("speaker=")
-        .map(|i| (i, "speaker="))
+        .find("output=")
+        .map(|i| (i, "output="))
+        .or_else(|| line.find("speaker=").map(|i| (i, "speaker=")))
         .or_else(|| line.find("room=").map(|i| (i, "room=")));
     if let Some((idx, prefix)) = tag {
         let tail = &line[idx + prefix.len()..];
@@ -536,10 +540,7 @@ fn start_stream(state: &mut TrayState, host: String, port: u16, name: String) {
     if state.session.is_active() {
         let _ = state.session.stop();
     }
-    *state
-        .active_stream_host
-        .lock()
-        .unwrap() = Some(host.clone());
+    *state.active_stream_host.lock().unwrap() = Some(host.clone());
     state.settings = AppSettings::load();
     state.settings.last_receiver_host = Some(host.clone());
     state.settings.last_receiver_port = port;
@@ -558,9 +559,11 @@ fn start_stream(state: &mut TrayState, host: String, port: u16, name: String) {
         let sub = log_session.subscribe_logs();
         std::thread::spawn(move || {
             while let Ok(line) = sub.recv() {
-                if line == "NEED_PIN" {
+                if line.contains("NEED_PIN") {
                     if let Some(pin) = ui::pin_prompt::prompt(&name_pin) {
                         let _ = log_session.submit_pin(pin);
+                    } else {
+                        let _ = log_session.stop();
                     }
                 }
             }
@@ -597,9 +600,8 @@ fn refresh_receivers(state: &mut TrayState) {
             state.receivers = list;
             state.settings.merge_discovered_receivers(&state.receivers);
             if let Some(dupes) = state.settings.duplicate_display_names().first() {
-                state.status = format!(
-                    "Warning: duplicate receiver name “{dupes}” — rename in the Home app"
-                );
+                state.status =
+                    format!("Warning: duplicate receiver name “{dupes}” — rename in the Home app");
             }
             let _ = state.settings.save();
             set_idle_ready_status(state);
@@ -616,11 +618,7 @@ fn set_idle_ready_status(state: &mut TrayState) {
     if state.receivers.is_empty() {
         state.status = "No AirPlay receivers found".into();
     } else if let Some(host) = &state.settings.last_receiver_host {
-        let n = state
-            .settings
-            .last_receiver_name
-            .as_deref()
-            .unwrap_or(host);
+        let n = state.settings.last_receiver_name.as_deref().unwrap_or(host);
         state.status = format!("Ready — last: {n}");
     } else {
         state.status = "Ready — pick a receiver".into();
@@ -749,7 +747,11 @@ fn build_menu(
         let _ = devices.append(&PredefinedMenuItem::separator());
     }
     if receivers.is_empty() {
-        let _ = devices.append(&menu_item("win2ap.menu.none", "(no receivers found)", false));
+        let _ = devices.append(&menu_item(
+            "win2ap.menu.none",
+            "(no receivers found)",
+            false,
+        ));
     } else {
         for r in receivers {
             let id = speaker_id(&r.host, r.port);
@@ -775,7 +777,9 @@ fn build_menu(
         !streaming || receiving,
     ));
     let _ = menu.append(&menu_item(ID_STOP, "Stop streaming", streaming));
-    let firewall_host = streaming.then(|| settings.last_receiver_host.as_deref()).flatten();
+    let firewall_host = streaming
+        .then(|| settings.last_receiver_host.as_deref())
+        .flatten();
     let _ = menu.append(&menu_item(
         ID_FIREWALL_HELP,
         "No sound on TV? Allow in Windows Firewall…",
@@ -783,11 +787,7 @@ fn build_menu(
     ));
     let _ = menu.append(&PredefinedMenuItem::separator());
     if updater_available() {
-        let _ = menu.append(&menu_item(
-            ID_CHECK_UPDATES,
-            "Check for updates…",
-            true,
-        ));
+        let _ = menu.append(&menu_item(ID_CHECK_UPDATES, "Check for updates…", true));
         let install_label = settings
             .update_offered_version
             .as_ref()
@@ -951,10 +951,7 @@ fn try_install_offered_update(state: &mut TrayState) {
     let result = check_for_update(&mut settings);
     state.settings = settings;
     let Some(manifest) = result.manifest else {
-        crate::win32::dialog::error(
-            "win2ap",
-            &update_check_result_display(&result),
-        );
+        crate::win32::dialog::error("win2ap", &update_check_result_display(&result));
         return;
     };
     if let Err(e) = apply_update(&manifest) {
@@ -990,10 +987,9 @@ fn run_tray_firewall_setup(host: &str) {
                  Your TV sends timing data back to this PC; Windows Firewall must allow that UDP traffic for sound.",
             );
         }
-        Err(e) => crate::win32::dialog::error(
-            "win2ap",
-            &format!("Could not start firewall setup:\n{e}"),
-        ),
+        Err(e) => {
+            crate::win32::dialog::error("win2ap", &format!("Could not start firewall setup:\n{e}"))
+        }
     }
 }
 
@@ -1053,7 +1049,7 @@ fn wire_log_watch(session: Arc<StreamSession>, active_stream_host: Arc<Mutex<Opt
                      If it keeps failing, try Settings → Smooth preset or a slightly higher delay.",
                 );
             }
-            if line == "NEED_PIN" {
+            if line.contains("NEED_PIN") {
                 // handled in start_stream log thread
             }
         }
@@ -1068,10 +1064,7 @@ fn maybe_audio_routing_onboarding(settings: &mut AppSettings) {
     if settings.audio_routing_onboarding_dismissed || !settings.use_virtual_output {
         return;
     }
-    let cable_ok = VirtualOutput::find_virtual_cable()
-        .ok()
-        .flatten()
-        .is_some();
+    let cable_ok = VirtualOutput::find_virtual_cable().ok().flatten().is_some();
     if cable_ok {
         return;
     }

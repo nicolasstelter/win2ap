@@ -1,9 +1,13 @@
-# Path dep iopp_ap (../../coding/iopp) + pinned crates.io deps (cidermill-airplay).
-# No Rust toolchain, no cargo build. Rust CI stays in rust.yml on push/PR.
+# Same checks as rust.yml dependency-versions job (IOPP rev + crates.io pins).
+# Scheduled monthly so stale pins surface even when main is quiet.
 
 name: Dependency releases
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   schedule:
     - cron: '0 9 1 * *' # 1st of each month, 09:00 UTC
   workflow_dispatch:
@@ -18,10 +22,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: app
-      - uses: actions/checkout@v4
-        with:
-          repository: iopp-kit/project
-          path: coding/iopp
-      - name: Check iopp path + pinned crates vs crates.io
+      - name: Check IOPP git pin + pinned crates vs crates.io
         working-directory: app
         run: bash scripts/check-dependency-releases.sh

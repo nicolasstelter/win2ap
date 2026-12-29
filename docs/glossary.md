@@ -11,10 +11,10 @@ Terms used in win2ap docs, settings, and logs. For how concepts are grouped see 
 | Stream, stop streaming | `StreamSession`, `start_multi` |
 | Playback delay, presets | `playbackDelayMs`, `streamingQualityPreset` |
 | VB-Cable / capture from playback device | `useVirtualOutput`, `renderDeviceId` |
-| (not shown) | `speaker=` health prefix, `speaker_*` episodes |
+| (not shown) | `output=` health prefix, `speaker_*` episodes |
 | Apple **multi-room** (Home grouping) | Not the same as win2ap multi-speaker |
 
-Legacy settings and logs may still use `rooms`, `room=`, and `room_*` until upgraded.
+Legacy logs may still use `speaker=`, `room=`, and `room_*`; parsers accept them. Settings may still use `rooms` until upgraded.
 
 ## AirPlay / AirPlay 2
 

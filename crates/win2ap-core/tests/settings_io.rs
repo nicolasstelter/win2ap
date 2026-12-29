@@ -14,9 +14,11 @@ fn settings_save_load_roundtrip() {
     // SAFETY: serialized via env_lock; no concurrent env mutation in other tests.
     unsafe { std::env::set_var("WIN2AP_DATA_DIR", dir.path()) };
 
-    let mut s = AppSettings::default();
-    s.playback_delay_ms = 200;
-    s.streaming_quality_preset = "stable".into();
+    let s = AppSettings {
+        playback_delay_ms: 200,
+        streaming_quality_preset: "stable".into(),
+        ..Default::default()
+    };
     s.save().unwrap();
 
     let loaded = AppSettings::load();
@@ -33,12 +35,14 @@ fn update_settings_json_roundtrip_camel_case() {
     let dir = tempfile::tempdir().unwrap();
     unsafe { std::env::set_var("WIN2AP_DATA_DIR", dir.path()) };
 
-    let mut s = AppSettings::default();
-    s.update_check_mode = UpdateCheckMode::Manual;
-    s.update_last_check_at = Some("2025-06-01T12:00:00+00:00".into());
-    s.update_last_status = Some(UpdateCheckStatus::UpdateAvailable);
-    s.update_offered_version = Some("0.3.0".into());
-    s.update_failure_streak = 2;
+    let s = AppSettings {
+        update_check_mode: UpdateCheckMode::Manual,
+        update_last_check_at: Some("2025-06-01T12:00:00+00:00".into()),
+        update_last_status: Some(UpdateCheckStatus::UpdateAvailable),
+        update_offered_version: Some("0.3.0".into()),
+        update_failure_streak: 2,
+        ..Default::default()
+    };
     s.save().unwrap();
 
     let text = std::fs::read_to_string(AppPaths::settings_file()).unwrap();

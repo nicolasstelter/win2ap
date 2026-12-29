@@ -38,4 +38,4 @@
 
 ## Logs
 
-Look for `room=<name>` on `[health]` lines; session end should log per-room summaries or one multi-room summary with room breakdown.
+Look for `output=<name>` on `[health]` lines; session end should log per-output summaries or one multi-output summary with a breakdown. Legacy logs may use `speaker=` or `room=`.

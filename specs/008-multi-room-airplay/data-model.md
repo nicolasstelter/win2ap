@@ -63,7 +63,7 @@ Transitions: first speaker start → open capture; last speaker stop or all fail
 
 ### Health episodes
 
-Per-speaker prefix in log, e.g. `[health] speaker=Kitchen episode=...` — see [multi-speaker-health-log.md](./contracts/multi-speaker-health-log.md).
+Per-output prefix in log, e.g. `[health] output=Kitchen episode=...` — see [multi-speaker-health-log.md](./contracts/multi-speaker-health-log.md).
 
 ## CLI / tray view model
 
