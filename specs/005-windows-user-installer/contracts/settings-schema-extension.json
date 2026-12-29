@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://win2ap.local/schemas/settings-installer-extension.json",
+  "title": "AppSettings installer onboarding extension",
+  "description": "Optional fields merged into existing settings.json camelCase document.",
+  "type": "object",
+  "properties": {
+    "audioRoutingOnboardingDismissed": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true, suppress the one-time post-install VB-Cable / loopback guidance prompt."
+    },
+    "firewallDeclinedHosts": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Receiver IPv4 addresses for which the user chose Not now on the Windows Firewall prompt; proactive offers are suppressed until the user runs setup from the tray or Settings."
+    },
+    "firewallAllowedHosts": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Receiver IPv4 addresses for which the user accepted the firewall prompt (UAC may still be pending); skips repeated proactive prompts."
+    }
+  },
+  "additionalProperties": true
+}

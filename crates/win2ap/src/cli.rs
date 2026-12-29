@@ -1,10 +1,15 @@
-use std::path::PathBuf;
+use std::collections::HashMap;
 use std::sync::Arc;
-use win2ap_core::firewall::request_firewall_rule;
-use win2ap_core::paths::AppPaths;
+use win2ap_core::firewall::{
+    launch_firewall_for_receive, launch_firewall_for_receiver, receive_has_inbound_rule,
+};
 use win2ap_core::profile::{StreamProfileOverrides, StreamingProfileResolver};
-use win2ap_core::session::{discover_receivers, test_connection, StreamSession};
+use win2ap_core::room::room_id;
+use win2ap_core::session::{
+    discover_receivers, test_connection, StreamPhase, StreamSession, StreamTarget,
+};
 use win2ap_core::settings::AppSettings;
+use win2ap_core::{ReceiveService, receive_is_active};
 
 pub fn run(args: &[String]) -> i32 {
     if args.is_empty() {
@@ -45,11 +50,9 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
         "test" => test_cmd(args),
-        "stream" => {
-            let rt = tokio::runtime::Runtime::new().unwrap();
-            rt.block_on(stream_cmd(&args[1..]))
-        }
-        "firewall" => firewall_cmd(args.get(1)),
+        "stream" => stream_cmd(&args[1..]),
+        "firewall" => firewall_cmd(&args[1..]),
+        "receive" => receive_cmd(&args[1..]),
         "settings" => {
             crate::win32::app_id::set_app_user_model_id();
             crate::ui::settings::run_main(&args[1..])
@@ -62,23 +65,23 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-async fn stream_cmd(args: &[String]) -> i32 {
+fn stream_cmd(args: &[String]) -> i32 {
     if args.first().map(|s| s.as_str()) == Some("--pick") {
-        return pick_and_stream(&args[1..]).await;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        return rt.block_on(pick_and_stream(&args[1..]));
     }
-    stream_with_args(args).await
+    stream_with_args(args)
 }
 
-async fn stream_with_args(args: &[String]) -> i32 {
+fn stream_with_args(args: &[String]) -> i32 {
     let Some(opts) = parse_stream_args(args) else {
         return usage();
     };
-    let Some(host) = opts.host else {
+    if opts.targets.is_empty() {
         return usage();
-    };
+    }
 
     let settings = AppSettings::load();
-    let profile = StreamingProfileResolver::resolve(&settings, opts.overrides.as_ref());
     let session = Arc::new(StreamSession::new());
     let sub = session.subscribe_logs();
     std::thread::spawn(move || {
@@ -87,28 +90,82 @@ async fn stream_with_args(args: &[String]) -> i32 {
         }
     });
 
-    println!("Streaming to {host}:{} (AirPlay 2 + pairing).", opts.port);
-    println!("{}", profile.summary_line());
-    println!("If you hear nothing on the TV, run: win2ap firewall {host}");
+  for t in &opts.targets {
+        println!(
+            "Streaming to {}:{} ({}) — AirPlay 2 + pairing.",
+            t.host, t.port, t.name
+        );
+    }
+    println!(
+        "If you hear nothing on the TV, use the tray menu: No sound on TV? Allow in Windows Firewall…"
+    );
 
-    if let Err(e) = session.start(
-        host.clone(),
-        opts.port,
-        opts.pin,
-        opts.name,
-        false,
-        false,
-        None,
-        &settings,
-        opts.overrides,
-        None,
-    ) {
+    let use_virtual_output = settings.use_virtual_output;
+    let mute_local = settings.mute_local_speakers;
+    let mut pins = HashMap::new();
+    let mut targets = Vec::new();
+    for t in &opts.targets {
+        let id = room_id(&t.host, t.port);
+        if let Some(p) = &t.pin {
+            pins.insert(id.clone(), p.clone());
+        }
+        let profile = settings
+            .rooms
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| settings.profile_for_room(r))
+            .unwrap_or_else(|| {
+                StreamingProfileResolver::resolve(&settings, opts.overrides.as_ref())
+            });
+        println!("{}", profile.summary_line());
+        targets.push(StreamTarget {
+            room_id: id,
+            host: t.host.clone(),
+            port: t.port,
+            name: t.name.clone(),
+            profile,
+        });
+    }
+
+    let start_result = if targets.len() == 1 {
+        let t = &targets[0];
+        session.start(
+            t.host.clone(),
+            t.port,
+            pins.remove(&t.room_id),
+            t.name.clone(),
+            mute_local,
+            use_virtual_output,
+            settings.render_device_id.clone(),
+            &settings,
+            opts.overrides,
+            None,
+        )
+    } else {
+        session.start_multi(
+            targets,
+            pins,
+            mute_local,
+            use_virtual_output,
+            settings.render_device_id.clone(),
+            &settings,
+            None,
+        )
+    };
+    if let Err(e) = start_result {
         eprintln!("{e:#}");
         return 1;
     }
 
-    tokio::signal::ctrl_c().await.ok();
-    println!("Stopping…");
+    // Keep the process alive until the session ends (Windows GUI builds often miss ctrl_c).
+    let session_arc = Arc::clone(&session);
+    while matches!(
+        session_arc.phase(),
+        StreamPhase::Pairing | StreamPhase::Streaming
+    ) {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    println!("Stream ended.");
     let _ = session.stop();
     0
 }
@@ -152,40 +209,70 @@ async fn pick_and_stream(rest: &[String]) -> i32 {
         r.name.clone(),
     ];
     args.extend_from_slice(rest);
-    stream_with_args(&args).await
+    stream_with_args(&args)
+}
+
+pub(crate) struct StreamTargetOpts {
+    pub host: String,
+    pub port: u16,
+    pub pin: Option<String>,
+    pub name: String,
 }
 
 pub(crate) struct StreamOpts {
-    host: Option<String>,
-    port: u16,
-    pin: Option<String>,
-    name: String,
-    overrides: Option<StreamProfileOverrides>,
+    pub targets: Vec<StreamTargetOpts>,
+    pub overrides: Option<StreamProfileOverrides>,
 }
 
 fn parse_stream_args(args: &[String]) -> Option<StreamOpts> {
     let mut opts = StreamOpts {
-        host: None,
-        port: 7000,
-        pin: None,
-        name: "win2ap".into(),
+        targets: Vec::new(),
         overrides: None,
     };
     let mut delay: Option<i32> = None;
     let mut quality: Option<String> = None;
+    let mut pending_port = 7000u16;
+    let mut pending_name: Option<String> = None;
+    let mut pending_pin: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--port" if i + 1 < args.len() => {
-                opts.port = args[i + 1].parse().ok()?;
+                let port: u16 = args[i + 1].parse().ok()?;
+                if let Some(last) = opts.targets.last_mut() {
+                    last.port = port;
+                } else {
+                    pending_port = port;
+                }
                 i += 2;
             }
             "--pin" if i + 1 < args.len() => {
-                opts.pin = Some(args[i + 1].clone());
+                let pin = args[i + 1].clone();
+                if let Some(last) = opts.targets.last_mut() {
+                    last.pin = Some(pin);
+                } else {
+                    pending_pin = Some(pin);
+                }
                 i += 2;
             }
             "--name" if i + 1 < args.len() => {
-                opts.name = args[i + 1].clone();
+                let name = args[i + 1].clone();
+                if let Some(last) = opts.targets.last_mut() {
+                    last.name = name;
+                } else {
+                    pending_name = Some(name);
+                }
+                i += 2;
+            }
+            "--receiver" if i + 1 < args.len() => {
+                let host = args[i + 1].clone();
+                let name = pending_name.take().unwrap_or_else(|| host.clone());
+                opts.targets.push(StreamTargetOpts {
+                    host,
+                    port: pending_port,
+                    pin: pending_pin.take(),
+                    name,
+                });
                 i += 2;
             }
             "--delay-ms" if i + 1 < args.len() => {
@@ -197,7 +284,14 @@ fn parse_stream_args(args: &[String]) -> Option<StreamOpts> {
                 i += 2;
             }
             a if !a.starts_with('-') => {
-                opts.host = Some(a.to_string());
+                let host = a.to_string();
+                let name = pending_name.take().unwrap_or_else(|| host.clone());
+                opts.targets.push(StreamTargetOpts {
+                    host,
+                    port: pending_port,
+                    pin: pending_pin.take(),
+                    name,
+                });
                 i += 1;
             }
             _ => {
@@ -259,31 +353,75 @@ fn test_cmd(args: &[String]) -> i32 {
     }
 }
 
-fn firewall_cmd(host: Option<&String>) -> i32 {
-    let Some(host) = host else {
-        return usage();
-    };
-    let script = firewall_script_path();
-    if !script.is_file() {
-        eprintln!("Firewall script not found: {}", script.display());
-        return 1;
+fn receive_cmd(args: &[String]) -> i32 {
+    if args.first().map(|s| s.as_str()) == Some("--status") {
+        let svc = ReceiveService::new();
+        let st = svc.status();
+        if receive_is_active() {
+            println!(
+                "Receiving as \"{}\" on port {}",
+                st.display_name, st.port
+            );
+        } else {
+            println!("Receive mode: off");
+        }
+        return 0;
     }
-    if let Err(e) = request_firewall_rule(&script, host) {
-        eprintln!("{e:#}");
-        return 1;
+    if args.first().map(|s| s.as_str()) == Some("--stop") {
+        ReceiveService::new().stop();
+        println!("Receive mode stopped.");
+        return 0;
     }
-    println!("Firewall setup launched (UAC). Approve the prompt if shown.");
-    0
+    let settings = AppSettings::load();
+    let svc = ReceiveService::new();
+    match svc.try_start_when_outbound_idle(&settings, false) {
+        Ok(()) => {
+            if !receive_has_inbound_rule() {
+                let _ = launch_firewall_for_receive();
+                println!("Tip: approve the firewall prompt if Windows shows one (Private network).");
+            }
+            let st = svc.status();
+            println!(
+                "Receiving as \"{}\" on port {}. Press Ctrl+C to stop. Pairing PIN may appear in stream.log.",
+                st.display_name, st.port
+            );
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+        Err(e) => {
+            eprintln!("{e:#}");
+            1
+        }
+    }
 }
 
-fn firewall_script_path() -> PathBuf {
-    let exe = std::env::current_exe().ok();
-    let dir = exe
-        .as_ref()
-        .and_then(|p| p.parent())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    AppPaths::firewall_script(&dir)
+fn firewall_cmd(args: &[String]) -> i32 {
+    if args.first().map(|s| s.as_str()) == Some("receive") {
+        return match launch_firewall_for_receive() {
+            Ok(()) => {
+                println!("Receive firewall setup launched (UAC). Approve the prompt if shown.");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
+    let Some(host) = args.first() else {
+        return usage();
+    };
+    match launch_firewall_for_receiver(host) {
+        Ok(()) => {
+            println!("Firewall setup launched (UAC). Approve the prompt if shown.");
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
 }
 
 fn usage() -> i32 {
@@ -295,9 +433,11 @@ Usage:
   win2ap tray                Open system tray
   win2ap discover            Scan the LAN for AirPlay audio receivers
   win2ap test <host> [--port N]   Test TCP connection
-  win2ap stream <host> [--port N] [--pin CODE] [--name LABEL] [--delay-ms MS] [--quality PRESET]
+  win2ap stream <host> [host2 ...] [--receiver HOST ...] [--port N] [--pin CODE] [--name LABEL] [--delay-ms MS] [--quality PRESET]
   win2ap stream --pick         Discover, pick a receiver, then stream
-  win2ap firewall <host>       Add inbound UDP firewall rule for receiver
+  win2ap firewall <host>       Allow inbound UDP from TV/speaker (outbound stream)
+  win2ap firewall receive      Allow inbound connections for iPhone → PC receive mode
+  win2ap receive [--status|--stop]  Receive AirPlay audio from iPhone (blocks until Ctrl+C)
   win2ap settings              Open settings window (also launched from tray)
 
 Notes:
@@ -322,10 +462,11 @@ mod parse_stream_args_tests {
     #[test]
     fn host_positional_and_defaults() {
         let o = parse_stream_args(&args(&["192.168.1.10"])).expect("parse");
-        assert_eq!(o.host.as_deref(), Some("192.168.1.10"));
-        assert_eq!(o.port, 7000);
-        assert!(o.pin.is_none());
-        assert_eq!(o.name, "win2ap");
+        assert_eq!(o.targets.len(), 1);
+        assert_eq!(o.targets[0].host, "192.168.1.10");
+        assert_eq!(o.targets[0].port, 7000);
+        assert!(o.targets[0].pin.is_none());
+        assert_eq!(o.targets[0].name, "192.168.1.10");
         assert!(o.overrides.is_none());
     }
 
@@ -341,10 +482,24 @@ mod parse_stream_args_tests {
             "Office",
         ]))
         .expect("parse");
-        assert_eq!(o.host.as_deref(), Some("tv.local"));
-        assert_eq!(o.port, 5000);
-        assert_eq!(o.pin.as_deref(), Some("1234"));
-        assert_eq!(o.name, "Office");
+        assert_eq!(o.targets[0].host, "tv.local");
+        assert_eq!(o.targets[0].port, 5000);
+        assert_eq!(o.targets[0].pin.as_deref(), Some("1234"));
+        assert_eq!(o.targets[0].name, "Office");
+    }
+
+    #[test]
+    fn multiple_hosts_and_receivers() {
+        let o = parse_stream_args(&args(&[
+            "10.0.0.1",
+            "--receiver",
+            "10.0.0.2",
+            "--port",
+            "7001",
+        ]))
+        .expect("parse");
+        assert_eq!(o.targets.len(), 2);
+        assert_eq!(o.targets[1].port, 7001);
     }
 
     #[test]

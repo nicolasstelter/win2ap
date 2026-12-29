@@ -1,9 +1,14 @@
 pub mod audio;
+pub mod capture_hub;
 pub mod discovery;
+pub mod room;
 pub mod firewall;
 pub mod health;
+pub mod health_supervisor;
+pub mod network_stats;
 pub mod paths;
 pub mod profile;
+pub mod receive;
 pub mod sender;
 pub mod session;
 pub mod calibration;
@@ -14,12 +19,17 @@ pub mod updater;
 
 pub use profile::{EffectiveStreamProfile, OverrideSource, StreamProfileOverrides};
 pub use sender::{load_credentials, parse_stored_credentials, save_credentials};
-pub use session::{StreamPhase, StreamSession};
+pub use room::{room_id, RoomPrefs, DEFAULT_MAX_CONCURRENT_ROOMS, ROOM_MAX_RECONNECT_ATTEMPTS};
+pub use receive::{is_active as receive_is_active, outbound_blocked_reason, ReceiveService, ReceiveStatus};
+pub use session::{StreamPhase, StreamSession, StreamTarget};
 pub use audio::devices::list_render_devices;
 pub use audio::RenderDevice;
 pub use discovery::RaopReceiver;
 pub use audio::virtual_output::VirtualOutput;
-pub use firewall::{launch_firewall_for_receiver, receiver_has_inbound_rule, rule_display_name};
+pub use firewall::{
+    launch_firewall_for_receive, launch_firewall_for_receiver, receive_has_inbound_rule,
+    receiver_has_inbound_rule, rule_display_name, RECEIVE_RULE_NAME,
+};
 pub use settings::{AppSettings, FirewallHostStatus, UpdateCheckMode, UpdateCheckStatus};
 pub use updater::{
     apply_update, check_for_update, check_for_update_from_error, check_for_update_from_manifest,

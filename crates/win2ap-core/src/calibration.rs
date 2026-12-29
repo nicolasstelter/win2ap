@@ -16,6 +16,8 @@ pub struct StabilityCalibration {
     pub last_session_healthy: bool,
     #[serde(default)]
     pub capture_interval_p95_ms: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_diagnosis: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
@@ -32,6 +34,7 @@ impl Default for StabilityCalibration {
             last_tier: 0,
             last_session_healthy: true,
             capture_interval_p95_ms: None,
+            last_diagnosis: None,
             updated_at: None,
         }
     }
@@ -84,6 +87,13 @@ pub fn session_was_stressed(
     false
 }
 
+fn diagnosis_allows_prebuffer_learn(diagnosis: &str) -> bool {
+    matches!(
+        diagnosis,
+        "healthy" | "playout_underrun" | "clock_drift" | ""
+    )
+}
+
 impl StabilityCalibration {
     pub fn max_extra_prebuffer_for_preset(preset: &str) -> i32 {
         match preset {
@@ -109,16 +119,21 @@ impl StabilityCalibration {
         effective_target_stash_frames: u32,
     ) {
         self.last_tier = final_tier;
-        self.capture_interval_p95_ms = metrics.capture_interval_p95_ms();
+        self.capture_interval_p95_ms = metrics.capture_interval_p95_stable_ms();
+        let diagnosis = metrics.last_diagnosis().to_string();
+        self.last_diagnosis = Some(diagnosis.clone());
         let healthy =
             metrics.session_healthy_for_calibration(effective_target_stash_frames, final_tier);
         self.last_session_healthy = healthy;
+        let learn_prebuffer = diagnosis_allows_prebuffer_learn(&diagnosis);
 
         if healthy {
             if self.recommended_extra_prebuffer_frames > 0 {
                 self.recommended_extra_prebuffer_frames -= 1;
             }
-        } else if session_was_stressed(metrics, effective_target_stash_frames, final_tier) {
+        } else if learn_prebuffer
+            && session_was_stressed(metrics, effective_target_stash_frames, final_tier)
+        {
             self.recommended_extra_prebuffer_frames += 1;
         }
 
@@ -223,5 +238,22 @@ mod tests {
         m.record_capture_frame_emitted();
         cal.apply_session_result(&balanced_profile(), &m, 0, 7);
         assert!(cal.capture_interval_p95_ms.is_some());
+    }
+
+    #[test]
+    fn stall_does_not_raise_extra_prebuffer() {
+        let mut cal = StabilityCalibration::default();
+        let mut m = StreamMetrics::default();
+        m.record_underrun_full();
+        m.record_capture_idle();
+        m.record_capture_idle();
+        m.record_capture_idle();
+        m.set_last_diagnosis("capture_stall");
+        m.set_capture_thread_alive(false);
+        let effective = effective_target_stash_frames(&balanced_profile(), 0, &m, 1);
+        cal.apply_session_result(&balanced_profile(), &m, 1, effective);
+        assert_eq!(cal.recommended_extra_prebuffer_frames, 0);
+        assert_eq!(cal.last_diagnosis.as_deref(), Some("capture_stall"));
+        assert!(!cal.last_session_healthy);
     }
 }

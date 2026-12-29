@@ -22,25 +22,53 @@ struct CaptureThread {
     handle: Option<JoinHandle<()>>,
 }
 
+/// WASAPI capture endpoint (loopback on a render device, or a recording device).
+#[derive(Debug, Clone)]
+pub enum CaptureSource {
+    LoopbackRender {
+        render_device_id: Option<String>,
+    },
+    DirectCapture {
+        capture_device_id: String,
+    },
+}
+
 pub struct LoopbackCapture {
     rx: Option<Receiver<FramePcm>>,
     thread: CaptureThread,
+    restart: Arc<AtomicBool>,
 }
 
 impl LoopbackCapture {
     pub fn start(
-        render_device_id: Option<&str>,
+        source: CaptureSource,
         health_tx: Option<Sender<String>>,
         metrics: Option<Arc<Mutex<StreamMetrics>>>,
     ) -> anyhow::Result<Self> {
-        let (tx, rx) = crossbeam_channel::bounded(256);
+        Self::start_with_restart(source, health_tx, metrics, Arc::new(AtomicBool::new(false)))
+    }
+
+    pub fn start_with_restart(
+        source: CaptureSource,
+        health_tx: Option<Sender<String>>,
+        metrics: Option<Arc<Mutex<StreamMetrics>>>,
+        restart: Arc<AtomicBool>,
+    ) -> anyhow::Result<Self> {
+        let (tx, rx) = crossbeam_channel::bounded(1024);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
-        let id = render_device_id.map(|s| s.to_string());
+        let restart_flag = Arc::clone(&restart);
+        let metrics_alive = metrics.clone();
 
         let handle = thread::spawn(move || {
-            if let Err(e) = capture_loop(tx, id.as_deref(), stop_flag, health_tx, metrics) {
+            if let Some(ref m) = metrics_alive {
+                m.lock().set_capture_thread_alive(true);
+            }
+            if let Err(e) = capture_loop(tx, source, stop_flag, restart_flag, health_tx, metrics) {
                 tracing::error!("capture loop ended: {e:#}");
+            }
+            if let Some(ref m) = metrics_alive {
+                m.lock().set_capture_thread_alive(false);
             }
         });
 
@@ -50,7 +78,12 @@ impl LoopbackCapture {
                 stop,
                 handle: Some(handle),
             },
+            restart,
         })
+    }
+
+    pub fn request_restart(&self) {
+        self.restart.store(true, Ordering::SeqCst);
     }
 
     pub fn take_receiver(&mut self) -> Receiver<FramePcm> {
@@ -73,16 +106,76 @@ impl Drop for LoopbackCapture {
 
 fn capture_loop(
     tx: Sender<FramePcm>,
-    device_id: Option<&str>,
+    source: CaptureSource,
     stop: Arc<AtomicBool>,
+    restart: Arc<AtomicBool>,
     health_tx: Option<Sender<String>>,
     metrics: Option<Arc<Mutex<StreamMetrics>>>,
 ) -> anyhow::Result<()> {
     let _ = initialize_mta();
-    let device = match device_id {
-        Some(id) => super::devices::device_by_id(id)?,
-        None => get_default_device(&Direction::Render)?,
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        restart.store(false, Ordering::SeqCst);
+        match capture_session(
+            tx.clone(),
+            source.clone(),
+            Arc::clone(&stop),
+            Arc::clone(&restart),
+            health_tx.clone(),
+            metrics.clone(),
+        ) {
+            Ok(()) if stop.load(Ordering::SeqCst) => return Ok(()),
+            Ok(()) if restart.load(Ordering::SeqCst) => {
+                if let Some(ref health) = health_tx {
+                    let _ = health.try_send(
+                        HealthEpisode::Recovered.format_line("capture_thread_restart"),
+                    );
+                }
+                thread::sleep(Duration::from_millis(40));
+                continue;
+            }
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                if stop.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                if let Some(ref health) = health_tx {
+                    let _ = health.try_send(HealthEpisode::CaptureStarvation.format_line(
+                        &format!("capture session error ({e:#}); restarting"),
+                    ));
+                }
+                thread::sleep(Duration::from_millis(80));
+            }
+        }
+    }
+}
+
+fn capture_session(
+    tx: Sender<FramePcm>,
+    source: CaptureSource,
+    stop: Arc<AtomicBool>,
+    restart: Arc<AtomicBool>,
+    health_tx: Option<Sender<String>>,
+    metrics: Option<Arc<Mutex<StreamMetrics>>>,
+) -> anyhow::Result<()> {
+    let loopback = match &source {
+        CaptureSource::LoopbackRender { render_device_id } => {
+            let device = match render_device_id.as_deref() {
+                Some(id) => super::devices::device_by_id(id)?,
+                None => get_default_device(&Direction::Render)?,
+            };
+            (device, true)
+        }
+        CaptureSource::DirectCapture {
+            capture_device_id,
+        } => (
+            super::devices::capture_device_by_id(capture_device_id)?,
+            false,
+        ),
     };
+    let (device, loopback) = loopback;
 
     let mut audio_client = device.get_iaudioclient()?;
     let mix_format = audio_client
@@ -97,8 +190,13 @@ fn capture_loop(
         SampleType::Float => "float",
         SampleType::Int => "int",
     };
+    let capture_mode = if loopback {
+        "loopback"
+    } else {
+        "direct_capture"
+    };
     let calibration_detail = format!(
-        "rate={input_rate} channels={channels} sample_type={sample_type_name} period_default_us={def_period} period_min_us={min_time}"
+        "mode={capture_mode} rate={input_rate} channels={channels} sample_type={sample_type_name} period_default_us={def_period} period_min_us={min_time}"
     );
     if let Some(ref health) = health_tx {
         let _ = health.try_send(HealthEpisode::Calibration.format_line(&calibration_detail));
@@ -109,7 +207,7 @@ fn capture_loop(
         min_time,
         &Direction::Capture,
         &ShareMode::Shared,
-        true,
+        loopback,
     )?;
 
     let h_event = audio_client.set_get_eventhandle()?;
@@ -120,13 +218,29 @@ fn capture_loop(
     let mut pipeline = CapturePcmPipeline::new(input_rate)?;
     let mut last_queue_full_log = Instant::now() - Duration::from_secs(60);
     let mut dropped_frames: u64 = 0;
-    // Keep PCM cadence when WASAPI loopback goes quiet (empty buffers during silence).
+    // Pad silence only when capture is truly idle. At 48 kHz the resampler holds ~11 ms of audio
+    // before emitting a frame; injecting silence every ~8 ms caused zipper noise / crackle.
     let frame_period =
         Duration::from_micros((352_u64 * 1_000_000).saturating_div(SAMPLE_RATE as u64).max(1));
+    let silence_pad_after = if input_rate == SAMPLE_RATE {
+        frame_period * 2
+    } else {
+        frame_period * 6
+    };
     let mut last_frame_sent = Instant::now();
 
-    while !stop.load(Ordering::SeqCst) {
-        let _ = capture_client.read_from_device_to_deque(&mut queue);
+    while !stop.load(Ordering::SeqCst) && !restart.load(Ordering::SeqCst) {
+        if let Some(ref m) = metrics {
+            m.lock().record_capture_heartbeat();
+        }
+        let read = capture_client.read_from_device_to_deque(&mut queue);
+        if read.is_ok() {
+            if let Some(ref m) = metrics {
+                m.lock().record_wasapi_packet();
+                m.lock()
+                    .record_resampler_pending(pipeline.pending_sample_count() as u32);
+            }
+        }
         while queue.len() >= blockalign {
             let mut frame_bytes = vec![0u8; blockalign];
             for b in frame_bytes.iter_mut() {
@@ -143,19 +257,34 @@ fn capture_loop(
                             m.lock().record_capture_frame_emitted();
                         }
                     }
-                    Err(crossbeam_channel::TrySendError::Full(_)) => {
+                    Err(crossbeam_channel::TrySendError::Full(frame)) => {
                         dropped_frames += 1;
-                        if last_queue_full_log.elapsed() > Duration::from_secs(2) {
-                            last_queue_full_log = Instant::now();
-                            if let Some(ref health) = health_tx {
-                                let _ = health.try_send(HealthEpisode::CaptureStarvation.format_line(
-                                    &format!(
-                                        "pcm capture queue full (dropped_frames_total={dropped_frames})"
-                                    ),
-                                ));
+                        if let Some(ref m) = metrics {
+                            m.lock().record_dropped_frames(dropped_frames);
+                        }
+                        match tx.send_timeout(frame, Duration::from_millis(12)) {
+                            Ok(()) => {
+                                last_frame_sent = Instant::now();
+                                if let Some(ref m) = metrics {
+                                    m.lock().record_capture_frame_emitted();
+                                }
+                            }
+                            Err(_) => {
+                                if last_queue_full_log.elapsed() > Duration::from_secs(2) {
+                                    last_queue_full_log = Instant::now();
+                                    if let Some(ref health) = health_tx {
+                                        let _ = health.try_send(
+                                            HealthEpisode::CaptureStarvation.format_line(
+                                                &format!(
+                                                    "pcm capture queue full (dropped_frames_total={dropped_frames})"
+                                                ),
+                                            ),
+                                        );
+                                    }
+                                }
+                                break;
                             }
                         }
-                        break;
                     }
                     Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
                         audio_client.stop_stream()?;
@@ -164,12 +293,29 @@ fn capture_loop(
                 }
             }
         }
-        if last_frame_sent.elapsed() > frame_period {
+        if queue.is_empty()
+            && pipeline.has_audio_buffered()
+            && last_frame_sent.elapsed() > silence_pad_after
+        {
+            let _ = pipeline.flush_resampler_partial();
+            for frame in pipeline.drain_frames() {
+                if tx.try_send(frame).is_ok() {
+                    last_frame_sent = Instant::now();
+                    if let Some(ref m) = metrics {
+                        m.lock().record_capture_frame_emitted();
+                    }
+                }
+            }
+        }
+        if last_frame_sent.elapsed() > silence_pad_after
+            && queue.is_empty()
+            && !pipeline.has_audio_buffered()
+        {
             let silence = [0i16; PCM_FRAME_SAMPLES];
             if tx.try_send(silence).is_ok() {
                 last_frame_sent = Instant::now();
                 if let Some(ref m) = metrics {
-                    m.lock().record_capture_frame_emitted();
+                    m.lock().record_silence_pad();
                 }
             }
         }

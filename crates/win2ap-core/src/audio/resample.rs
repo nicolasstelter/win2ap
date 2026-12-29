@@ -23,7 +23,7 @@ impl CapturePcmPipeline {
             let params = SincInterpolationParameters {
                 sinc_len: 256,
                 f_cutoff: 0.95,
-                interpolation: SincInterpolationType::Linear,
+                interpolation: SincInterpolationType::Cubic,
                 oversampling_factor: 256,
                 window: WindowFunction::BlackmanHarris2,
             };
@@ -59,6 +59,40 @@ impl CapturePcmPipeline {
             self.pending.push(f32_to_s16(out[1][i]));
         }
         Ok(())
+    }
+
+    /// Drain a partial resampler chunk when WASAPI goes quiet (avoids stuck PCM in the 48 kHz path).
+    pub fn flush_resampler_partial(&mut self) -> anyhow::Result<()> {
+        let Some(resampler) = self.resampler.as_mut() else {
+            return Ok(());
+        };
+        if self.in_l.is_empty() {
+            return Ok(());
+        }
+        let waves = [self.in_l.as_slice(), self.in_r.as_slice()];
+        let out = resampler.process_partial(Some(&waves), None)?;
+        self.in_l.clear();
+        self.in_r.clear();
+        for i in 0..out[0].len() {
+            self.pending.push(f32_to_s16(out[0][i]));
+            self.pending.push(f32_to_s16(out[1][i]));
+        }
+        Ok(())
+    }
+
+    pub fn pending_sample_count(&self) -> usize {
+        self.pending.len() + self.in_l.len() + self.in_r.len()
+    }
+
+    /// True when PCM is still inside the pipeline (including an unfilled resampler chunk).
+    pub fn has_audio_buffered(&self) -> bool {
+        if !self.pending.is_empty() {
+            return true;
+        }
+        if self.resampler.is_some() && (!self.in_l.is_empty() || !self.in_r.is_empty()) {
+            return true;
+        }
+        false
     }
 
     pub fn drain_frames(&mut self) -> Vec<FramePcm> {

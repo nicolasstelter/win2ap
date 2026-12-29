@@ -69,7 +69,9 @@ Each Windows user account installs and runs their own copy. Settings and pairing
 
 ## Firewall
 
-Use **Settings… → Firewall help** in the tray app after install. It uses `setup-firewall.ps1` shipped next to `win2ap.exe` in the install folder.
+The first time you stream to a TV, win2ap may ask to **allow inbound UDP** from that receiver (Administrator approval). Say **Yes** if Windows prompts you.
+
+If you hear no sound on the TV later, right-click the tray icon and choose **No sound on TV? Allow in Windows Firewall…**, or open **Settings… → Troubleshooting**.
 
 ## Licenses and source code
 

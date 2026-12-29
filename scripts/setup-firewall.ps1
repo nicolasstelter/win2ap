@@ -8,8 +8,12 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$ReceiverAddress,
-    [string]$RuleName = "win2ap-AirPlay-inbound-UDP"
+    [string]$RuleName
 )
+
+if (-not $RuleName) {
+    $RuleName = "win2ap-AirPlay-$ReceiverAddress"
+}
 
 $admin = ([Security.Principal.WindowsPrincipal] `
     [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -21,6 +25,8 @@ if (-not $admin) {
     return
 }
 
+# Legacy single-rule layout (one TV overwrote another).
+Remove-NetFirewallRule -DisplayName 'win2ap-AirPlay-inbound-UDP' -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
 New-NetFirewallRule `
     -DisplayName $RuleName `

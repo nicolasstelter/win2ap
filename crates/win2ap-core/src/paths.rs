@@ -27,6 +27,14 @@ impl AppPaths {
         Self::data_dir().join("pairings")
     }
 
+    pub fn receive_identity_file() -> PathBuf {
+        Self::data_dir().join("receive_identity.json")
+    }
+
+    pub fn receive_controllers_file() -> PathBuf {
+        Self::data_dir().join("receive_controllers.json")
+    }
+
     pub fn pairing_file(host: &str, port: u16) -> PathBuf {
         let safe = format!("{host}_{port}")
             .chars()
@@ -39,6 +47,19 @@ impl AppPaths {
             })
             .collect::<String>();
         Self::pairings_dir().join(format!("{safe}.json"))
+    }
+
+    pub fn firewall_receive_script(exe_dir: &std::path::Path) -> PathBuf {
+        let beside = exe_dir.join("scripts").join("setup-firewall-receive.ps1");
+        if beside.is_file() {
+            return beside;
+        }
+        exe_dir
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("scripts")
+            .join("setup-firewall-receive.ps1")
     }
 
     pub fn firewall_script(exe_dir: &std::path::Path) -> PathBuf {

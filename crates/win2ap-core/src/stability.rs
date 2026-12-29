@@ -18,7 +18,7 @@ enum StressClass {
 fn classify_stress(kind: &'static str) -> StressClass {
     match kind {
         "capture_starvation" | "pcm_drop" => StressClass::PlayoutLocal,
-        "pcm_underrun" => StressClass::PlayoutUnderrun,
+        "pcm_underrun" | "playout_low_stash" => StressClass::PlayoutUnderrun,
         "rtp_backpressure" | "disconnect" | "reconnecting" => StressClass::Network,
         "pcm_backpressure" => StressClass::PlayoutLocal,
         _ => StressClass::Ignore,
@@ -31,6 +31,8 @@ pub struct StabilityController {
     jitter_margin_frames: i32,
     max_prebuffer_frames: i32,
     adapt: bool,
+    /// Virtual cable / extra capture jitter — promote tier sooner.
+    aggressive_adapt: bool,
     tier: u8,
     stress: Vec<(Instant, &'static str)>,
     tier1_times: Vec<Instant>,
@@ -39,14 +41,19 @@ pub struct StabilityController {
 }
 
 impl StabilityController {
-    pub fn new(profile: &EffectiveStreamProfile, machine_extra_prebuffer: i32) -> Self {
-        let max_prebuffer = (profile.prebuffer_frames + 6).min(16);
+    pub fn new(
+        profile: &EffectiveStreamProfile,
+        machine_extra_prebuffer: i32,
+        aggressive_adapt: bool,
+    ) -> Self {
+        let max_prebuffer = (profile.prebuffer_frames + 8).min(20);
         Self {
             base_prebuffer_frames: profile.prebuffer_frames,
             machine_extra_prebuffer: machine_extra_prebuffer.clamp(0, 6),
             jitter_margin_frames: 0,
             max_prebuffer_frames: max_prebuffer,
             adapt: profile.stability_adapt,
+            aggressive_adapt,
             tier: 0,
             stress: Vec::new(),
             tier1_times: Vec::new(),
@@ -170,7 +177,17 @@ impl StabilityController {
         {
             return self.apply_tier(2);
         }
-        if self.tier < 1 && (local >= 4 || underruns >= 2) {
+        let low_stash_stress = self
+            .stress
+            .iter()
+            .filter(|e| e.0 >= window && e.1 == "playout_low_stash")
+            .count();
+        let low_stash_tier_gate = if self.aggressive_adapt { 2 } else { 3 };
+        if self.tier < 1
+            && (local >= 4
+                || underruns >= 2
+                || low_stash_stress >= low_stash_tier_gate)
+        {
             self.tier1_times.push(now);
             return self.apply_tier(1);
         }
@@ -282,7 +299,7 @@ mod tests {
 
     #[test]
     fn tier_one_after_sustained_local_stress() {
-        let mut c = StabilityController::new(&balanced_profile(), 0);
+        let mut c = StabilityController::new(&balanced_profile(), 0, false);
         for _ in 0..4 {
             c.record_stress("capture_starvation");
         }
@@ -291,28 +308,45 @@ mod tests {
 
     #[test]
     fn lone_disconnect_does_not_promote_tier() {
-        let mut c = StabilityController::new(&balanced_profile(), 0);
+        let mut c = StabilityController::new(&balanced_profile(), 0, false);
         c.record_stress("disconnect");
         assert_eq!(c.tier(), 0);
     }
 
     #[test]
     fn underrun_promotes_tier() {
-        let mut c = StabilityController::new(&balanced_profile(), 0);
+        let mut c = StabilityController::new(&balanced_profile(), 0, false);
         c.record_stress("pcm_underrun");
         c.record_stress("pcm_underrun");
         assert_eq!(c.tier(), 1);
     }
 
     #[test]
+    fn playout_low_stash_promotes_tier() {
+        let mut c = StabilityController::new(&balanced_profile(), 0, false);
+        for _ in 0..3 {
+            c.record_stress("playout_low_stash");
+        }
+        assert_eq!(c.tier(), 1);
+    }
+
+    #[test]
+    fn playout_low_stash_aggressive_promotes_at_two() {
+        let mut c = StabilityController::new(&balanced_profile(), 0, true);
+        c.record_stress("playout_low_stash");
+        c.record_stress("playout_low_stash");
+        assert_eq!(c.tier(), 1);
+    }
+
+    #[test]
     fn machine_extra_in_prebuffer() {
-        let c = StabilityController::new(&balanced_profile(), 2);
+        let c = StabilityController::new(&balanced_profile(), 2, false);
         assert_eq!(c.prebuffer_frames(), 9);
     }
 
     #[test]
     fn reconnect_backoff_caps() {
-        let mut c = StabilityController::new(&balanced_profile(), 0);
+        let mut c = StabilityController::new(&balanced_profile(), 0, false);
         c.reconnect_attempt = 10;
         assert!(c.reconnect_delay_ms() <= 8000);
     }
@@ -321,14 +355,14 @@ mod tests {
     fn fidelity_disables_adapt() {
         let mut profile = balanced_profile();
         profile.stability_adapt = false;
-        let mut c = StabilityController::new(&profile, 0);
+        let mut c = StabilityController::new(&profile, 0, false);
         assert!(c.record_stress("pcm_underrun").is_none());
         assert_eq!(c.tier(), 0);
     }
 
     #[test]
     fn tier_two_after_three_reconnecting() {
-        let mut c = StabilityController::new(&balanced_profile(), 0);
+        let mut c = StabilityController::new(&balanced_profile(), 0, false);
         for _ in 0..3 {
             c.record_stress("reconnecting");
         }
@@ -337,7 +371,7 @@ mod tests {
 
     #[test]
     fn prebuffer_frames_by_tier() {
-        let mut c = StabilityController::new(&balanced_profile(), 0);
+        let mut c = StabilityController::new(&balanced_profile(), 0, false);
         assert_eq!(c.prebuffer_frames(), 7);
         c.test_set_tier(1);
         assert_eq!(c.prebuffer_frames(), 9);
@@ -348,7 +382,7 @@ mod tests {
     #[test]
     fn reconnect_delay_ms_progression() {
         let delays = |attempt: u32| {
-            let mut c = StabilityController::new(&balanced_profile(), 0);
+            let mut c = StabilityController::new(&balanced_profile(), 0, false);
             c.reconnect_attempt = attempt;
             c.reconnect_delay_ms()
         };
@@ -364,14 +398,14 @@ mod tests {
     fn adapt_disabled_keeps_base_prebuffer() {
         let mut profile = balanced_profile();
         profile.stability_adapt = false;
-        let mut c = StabilityController::new(&profile, 0);
+        let mut c = StabilityController::new(&profile, 0, false);
         c.test_set_tier(2);
         assert_eq!(c.prebuffer_frames(), 7);
     }
 
     #[test]
     fn evaluate_tier_down_skips_while_recent_stress() {
-        let mut c = StabilityController::new(&balanced_profile(), 0);
+        let mut c = StabilityController::new(&balanced_profile(), 0, false);
         for _ in 0..4 {
             c.record_stress("capture_starvation");
         }
@@ -383,7 +417,7 @@ mod tests {
 
     #[test]
     fn tier_down_requires_calm_metrics() {
-        let mut c = StabilityController::new(&balanced_profile(), 0);
+        let mut c = StabilityController::new(&balanced_profile(), 0, false);
         for _ in 0..4 {
             c.record_stress("capture_starvation");
         }

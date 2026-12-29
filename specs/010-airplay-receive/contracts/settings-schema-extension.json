@@ -1,0 +1,11 @@
+{
+  "receive": {
+    "type": "object",
+    "properties": {
+      "displayName": { "type": "string" },
+      "outputDeviceId": { "type": "string" },
+      "listenPort": { "type": "integer", "minimum": 1024, "maximum": 65535, "default": 7000 }
+    },
+    "additionalProperties": false
+  }
+}

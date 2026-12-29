@@ -25,10 +25,12 @@ Data model: [data-model.md](./data-model.md). Settings shape: [contracts/setting
 During stream, expect pulses and stress lines as needed:
 
 ```text
-[health] episode=stream_pulse detail=stash_frames=... target=... tier=...
+[health] episode=stream_pulse detail=stash_frames=... target=... tier=... emit_fps=... class=healthy
+[health] episode=diagnosis detail=class=capture_stall ...
 [health] episode=stability_tier detail=tier=1 reason=adaptive
 [health] episode=calibration detail=capture_p50_ms=... capture_p95_ms=... extra_prebuffer=... jitter_margin=...
 [health] episode=recovered detail=airplay_reconnect
+[health] episode=recovered detail=capture_famine_hold_released
 ```
 
 Full contract: [contracts/stream-health-log.md](./contracts/stream-health-log.md).
@@ -55,17 +57,29 @@ Three 10–15 min sessions on the same PC over two days (or after one mild conge
 
 Log must show `delay=cli` / `quality=cli` in profile summary. Omit flags to use saved settings + calibration.
 
-## 6. Failure cues
+## 6. Adaptation signals (VB-Cable)
+
+On `stream_pulse` lines, confirm the control loop is reacting:
+
+- **`low_stash`** climbing with **`tier=0`** for minutes **and** `emit_fps` near 125 → should see **`tier`** rise to 1+ and/or **`machine_extra`** increase after ~30–90s (also check `in_session_extra_prebuffer` calibration lines).
+- **`class=capture_stall`** or **`capture_trickle`** → expect playout hold, then `recovered` (`capture_famine_hold_released` or `capture_thread_restart`). Extra prebuffer should **not** climb for this class.
+- **`capture_p95_ms`** often above 11 → expect **`jitter_margin`** &gt; 0 after the first minute; if not, file a bug.
+- After fixes, **`low_stash`** per 30s window should trend down once **`effective_prebuffer`** rises.
+
+Optional A/B: switch Settings to **direct loopback**; if distortions disappear, cable jitter is the main stressor (adaptation should still catch up on VB-Cable).
+
+## 7. Failure cues
 
 | Symptom | Action |
 |---------|--------|
 | Tray “Stream interrupted” / disconnect health | Stop → Start; receiver wake; check LAN |
 | Many `rtp_backpressure` | Congested Wi‑Fi; tier should rise; try **stable** preset if manual override needed |
-| Rising `metrics_underrun_full` | Check `episode=calibration` device/rate; try direct loopback vs VB-Cable |
+| Rising `metrics_underrun_full` | Read `episode=diagnosis` `class=`; stall/trickle is capture, not buffer depth |
+| `class=capture_stall` for >5 s | Capture restart then AirPlay reconnect; if it repeats, try direct loopback vs VB-Cable |
 | `capture_p95_ms` often » 10 | Fix Windows output routing or reduce virtual cable chain |
 | No audio after 10 s | Pairing, firewall, or receiver sleep |
 | `stability_adapt=0` on balanced | Wrong preset file or fidelity selected |
 
-## 7. Optional controls check (SC-006)
+## 8. Optional controls check (SC-006)
 
 Time-boxed: find delay + quality in tray settings in under 2 minutes; change delay, restart stream, confirm perceived timing shift. Invalid delay (e.g. 10 ms) must be rejected in UI or on save per FR-012.

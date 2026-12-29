@@ -1,9 +1,13 @@
 use std::process::{Child, Command};
 use std::sync::mpsc;
 
-use win2ap_core::firewall::request_firewall_rule;
+use win2ap_core::firewall::{
+    launch_firewall_for_receive, launch_firewall_for_receiver, receive_has_inbound_rule,
+};
 use win2ap_core::list_render_devices;
+use win2ap_core::ReceiveService;
 use win2ap_core::paths::AppPaths;
+use win2ap_core::FirewallHostStatus;
 use win2ap_core::profile::StreamingProfileResolver;
 use win2ap_core::settings::{AppSettings, UpdateCheckMode};
 use win2ap_core::updater::{
@@ -64,6 +68,9 @@ pub fn run_main(args: &[String]) -> i32 {
                 update_status: None,
                 update_manifest: None,
                 update_busy: false,
+                firewall_message: None,
+                firewall_status: None,
+                firewall_status_checked_for: None,
             }))
         }),
     ) {
@@ -108,9 +115,32 @@ struct SettingsApp {
     update_status: Option<String>,
     update_manifest: Option<UpdateManifest>,
     update_busy: bool,
+    firewall_message: Option<(egui::Color32, String)>,
+    firewall_status: Option<FirewallHostStatus>,
+    firewall_status_checked_for: Option<String>,
 }
 
 impl SettingsApp {
+    fn effective_firewall_host(&self) -> Option<&str> {
+        self.firewall_host
+            .as_deref()
+            .or(self.draft.last_receiver_host.as_deref())
+    }
+
+    fn ensure_firewall_status(&mut self) {
+        let Some(host) = self
+            .effective_firewall_host()
+            .map(|h| h.to_string())
+        else {
+            return;
+        };
+        if self.firewall_status_checked_for.as_deref() == Some(host.as_str()) {
+            return;
+        }
+        self.firewall_status = Some(self.draft.firewall_status_for_host(&host));
+        self.firewall_status_checked_for = Some(host);
+    }
+
     fn ensure_audio_lists(&mut self) {
         if self.devices.is_some() {
             return;
@@ -247,6 +277,27 @@ impl eframe::App for SettingsApp {
             );
 
             ui.separator();
+            ui.heading("Multi-room");
+            ui.label(
+                egui::RichText::new(
+                    "Playing to multiple speakers at once may be slightly out of sync between rooms. \
+                     Use Apple Home stereo pairs as one speaker when you need matched channels.",
+                )
+                .small()
+                .weak(),
+            );
+            if self.draft.rooms.is_empty() {
+                ui.label("Refresh receivers in the tray menu to list rooms here.");
+            } else {
+                for room in &mut self.draft.rooms {
+                    if room.hidden {
+                        continue;
+                    }
+                    ui.checkbox(&mut room.selected, &room.display_name);
+                }
+            }
+
+            ui.separator();
             ui.heading("Audio");
             ui.checkbox(
                 &mut self.draft.mute_local_speakers,
@@ -290,6 +341,85 @@ impl eframe::App for SettingsApp {
                     }
                 }
             });
+
+            ui.separator();
+            ui.heading("Receive from iPhone");
+            ui.label(
+                egui::RichText::new(
+                    "Audio only in v1 — not screen mirroring. Exposes this PC on your home Wi‑Fi; \
+                     use the tray menu to start or stop. Cannot run while streaming to a TV.",
+                )
+                .small()
+                .weak(),
+            );
+            let mut name_buf = self
+                .draft
+                .receive
+                .display_name
+                .clone()
+                .unwrap_or_default();
+            ui.label("AirPlay display name");
+            if ui.text_edit_singleline(&mut name_buf).changed() {
+                self.draft.receive.display_name = if name_buf.trim().is_empty() {
+                    None
+                } else {
+                    Some(name_buf.trim().to_owned())
+                };
+            }
+            if let Ok(devices) = list_render_devices() {
+                let selected = self
+                    .draft
+                    .receive
+                    .output_device_id
+                    .as_deref()
+                    .and_then(|id| devices.iter().find(|d| d.id == id).map(|d| d.name.as_str()))
+                    .unwrap_or("Windows default output");
+                egui::ComboBox::from_label("Playback output while receiving")
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_value(&mut self.draft.receive.output_device_id, None, "Windows default output")
+                            .clicked()
+                        {}
+                        for d in &devices {
+                            ui.selectable_value(
+                                &mut self.draft.receive.output_device_id,
+                                Some(d.id.clone()),
+                                &d.name,
+                            );
+                        }
+                    });
+            }
+            let receive_fw = if receive_has_inbound_rule() {
+                "Windows Firewall: receive rule present (Private network)"
+            } else {
+                "Windows Firewall: receive rule not set — allow below if iPhone cannot connect"
+            };
+            ui.label(egui::RichText::new(receive_fw).small().weak());
+            if ui.button("Allow receive mode in Windows Firewall…").clicked() {
+                match launch_firewall_for_receive() {
+                    Ok(()) => {
+                        self.firewall_message = Some((
+                            egui::Color32::GREEN,
+                            "If Windows asked for permission, choose Yes (Private network).".into(),
+                        ));
+                    }
+                    Err(e) => {
+                        self.firewall_message = Some((egui::Color32::LIGHT_RED, e));
+                    }
+                }
+            }
+            if ui.button("Clear paired iPhones / senders").clicked() {
+                if let Err(e) = ReceiveService::new().clear_pairings() {
+                    self.firewall_message =
+                        Some((egui::Color32::LIGHT_RED, format!("{e:#}")));
+                } else {
+                    self.firewall_message = Some((
+                        egui::Color32::GREEN,
+                        "Cleared receive pairings — next connection will pair again.".into(),
+                    ));
+                }
+            }
 
             ui.separator();
             ui.heading("App");
@@ -427,21 +557,75 @@ impl eframe::App for SettingsApp {
             });
 
             ui.separator();
+            ui.heading("Troubleshooting");
+            ui.label(
+                "AirPlay sends timing data from your TV back to this PC over UDP. \
+                 Windows Firewall sometimes blocks that and you get no sound on the TV.",
+            );
+            ui.label(
+                egui::RichText::new(
+                    "Occasional tray notes about “busy Wi‑Fi” come from replay statistics — \
+                     they indicate network stress, not every audible glitch.",
+                )
+                .small()
+                .weak(),
+            );
+            self.ensure_firewall_status();
+            if let Some(host) = self
+                .effective_firewall_host()
+                .map(|h| h.to_string())
+            {
+                let name = self
+                    .draft
+                    .last_receiver_name
+                    .as_deref()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(host.as_str());
+                ui.label(format!("Receiver: {name} ({host})"));
+                if let Some(status) = self.firewall_status {
+                    let status_text = match status {
+                        FirewallHostStatus::Allowed => "Windows Firewall: allowed for this TV",
+                        FirewallHostStatus::Declined => {
+                            "Windows Firewall: you chose not to allow (you can still allow below)"
+                        }
+                        FirewallHostStatus::NotSet => "Windows Firewall: not set for this TV",
+                    };
+                    ui.label(egui::RichText::new(status_text).small().weak());
+                }
+                if ui.button("Allow inbound UDP from this TV").clicked() {
+                    match launch_firewall_for_receiver(&host) {
+                        Ok(()) => {
+                            self.draft.note_firewall_allowed(&host);
+                            let _ = self.draft.save();
+                            self.firewall_status = Some(FirewallHostStatus::Allowed);
+                            self.firewall_status_checked_for = Some(host);
+                            self.firewall_message = Some((
+                                egui::Color32::GREEN,
+                                "If Windows asked for permission, choose Yes.".into(),
+                            ));
+                        }
+                        Err(e) => {
+                            self.firewall_message =
+                                Some((egui::Color32::LIGHT_RED, e));
+                        }
+                    }
+                }
+            } else {
+                ui.label(
+                    egui::RichText::new("Stream to a receiver once so win2ap knows which TV to configure.")
+                        .small()
+                        .weak(),
+                );
+            }
+            if let Some((color, msg)) = &self.firewall_message {
+                ui.colored_label(*color, msg);
+            }
+
+            ui.separator();
             ui.heading("Diagnostics");
             if ui.button("Open stream log").clicked() {
                 let _ = open::that(AppPaths::log_file());
             }
-            let fw_enabled = self.firewall_host.is_some() && !self.streaming_active;
-            ui.add_enabled_ui(fw_enabled, |ui| {
-                if ui.button("Add firewall rule for receiver").clicked() {
-                    if let Some(host) = &self.firewall_host {
-                        let script = firewall_script_path();
-                        if script.is_file() {
-                            let _ = request_firewall_rule(&script, host);
-                        }
-                    }
-                }
-            });
             if self.streaming_active {
                 ui.colored_label(
                     egui::Color32::YELLOW,
@@ -487,14 +671,4 @@ fn preset_help(id: &str) -> &'static str {
         "stable" => "Smooth: extra cushion for busy Wi‑Fi; auto-calibration can add more over time.",
         _ => "Balanced: iPhone-like default — auto-calibration learns what this PC needs.",
     }
-}
-
-fn firewall_script_path() -> std::path::PathBuf {
-    let exe = std::env::current_exe().ok();
-    let dir = exe
-        .as_ref()
-        .and_then(|p| p.parent())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    AppPaths::firewall_script(&dir)
 }

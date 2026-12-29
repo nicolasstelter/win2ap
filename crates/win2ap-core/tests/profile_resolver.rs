@@ -61,7 +61,7 @@ fn profile_resolver_precedence_and_presets_table() {
             expected_delay_source: OverrideSource::Settings,
             expected_quality: "stable",
             expected_quality_source: OverrideSource::Cli,
-            expected_prebuffer_frames: 6,
+            expected_prebuffer_frames: 11,
             expected_stability_adapt: true,
         },
         ProfileResolveCase {
@@ -74,7 +74,7 @@ fn profile_resolver_precedence_and_presets_table() {
             expected_delay_source: OverrideSource::Settings,
             expected_quality: "stable",
             expected_quality_source: OverrideSource::Settings,
-            expected_prebuffer_frames: 6,
+            expected_prebuffer_frames: 11,
             expected_stability_adapt: true,
         },
         ProfileResolveCase {
@@ -146,7 +146,7 @@ fn stable_preset_rtp_uses_quadruple_packet_floor() {
     settings.streaming_quality_preset = "balanced".into();
     let balanced = StreamingProfileResolver::resolve(&settings, None);
     assert_eq!(balanced.rtp_buffer_packets, 120);
-    assert_eq!(stable.prebuffer_frames, 6);
+    assert_eq!(stable.prebuffer_frames, 11);
     assert_eq!(balanced.prebuffer_frames, 7);
 }
 

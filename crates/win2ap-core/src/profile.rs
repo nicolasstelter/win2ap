@@ -148,7 +148,8 @@ impl StreamingProfileResolver {
             "fidelity" => (1, ms_packets),
             "stable" => {
                 let rtp = (ms_packets * 4).max(64).max(ms_packets).min(Self::MAX_RTP_BUFFER_PACKETS);
-                (6, rtp)
+                // PCM stash depth must exceed balanced; RTP alone does not fix capture jitter.
+                (11, rtp)
             }
             _ => (
                 7,

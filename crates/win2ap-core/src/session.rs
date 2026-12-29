@@ -1,12 +1,15 @@
 use crate::audio::{
-    default_device, LoopbackCapture, VirtualOutput,
+    default_device, CaptureSource, FramePcm, LoopbackCapture, VirtualOutput,
 };
 use crate::audio::mute::LocalMute;
+use crate::capture_hub::CaptureFanout;
 use crate::discovery::{self, RaopReceiver};
+use crate::room::{log_room_tag, room_id, ROOM_MAX_RECONNECT_ATTEMPTS};
 use crate::health::{HealthCounters, HealthEpisode};
 use crate::paths::AppPaths;
 use crate::profile::{EffectiveStreamProfile, StreamProfileOverrides, StreamingProfileResolver};
 use crate::sender::{load_credentials, AirPlaySender, SenderConfig};
+use cidermill_airplay::pairing::HapCredentials;
 use crate::stability::StabilityController;
 use crate::settings::AppSettings;
 use crate::stream_metrics::StreamMetrics;
@@ -14,10 +17,20 @@ use crossbeam_channel::{bounded, Receiver, Sender};
 use parking_lot::Mutex;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::collections::HashMap;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone)]
+pub struct StreamTarget {
+    pub room_id: String,
+    pub host: String,
+    pub port: u16,
+    pub name: String,
+    pub profile: EffectiveStreamProfile,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamPhase {
@@ -35,8 +48,9 @@ pub struct StreamSession {
 struct SessionInner {
     phase: Mutex<StreamPhase>,
     stop: Arc<AtomicBool>,
-    pin_tx: Mutex<Option<Sender<String>>>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    pin_txs: Mutex<HashMap<String, Sender<String>>>,
+    workers: Mutex<Vec<JoinHandle<()>>>,
+    fanout: Mutex<Option<CaptureFanout>>,
     capture: Mutex<Option<LoopbackCapture>>,
     saved_default: Mutex<Option<String>>,
     health: Mutex<HealthCounters>,
@@ -51,6 +65,8 @@ struct SessionInner {
     worker_generation: AtomicU32,
     stream_metrics: Arc<Mutex<StreamMetrics>>,
     last_stability_tier: Mutex<u8>,
+    live_machine_extra: Mutex<Option<Arc<AtomicI32>>>,
+    capture_restart: Arc<AtomicBool>,
 }
 
 impl StreamSession {
@@ -59,8 +75,9 @@ impl StreamSession {
             inner: Arc::new(SessionInner {
                 phase: Mutex::new(StreamPhase::Idle),
                 stop: Arc::new(AtomicBool::new(false)),
-                pin_tx: Mutex::new(None),
-                worker: Mutex::new(None),
+                pin_txs: Mutex::new(HashMap::new()),
+                workers: Mutex::new(Vec::new()),
+                fanout: Mutex::new(None),
                 capture: Mutex::new(None),
                 saved_default: Mutex::new(None),
                 health: Mutex::new(HealthCounters::default()),
@@ -73,6 +90,8 @@ impl StreamSession {
                 worker_generation: AtomicU32::new(0),
                 stream_metrics: Arc::new(Mutex::new(StreamMetrics::default())),
                 last_stability_tier: Mutex::new(0),
+                live_machine_extra: Mutex::new(None),
+                capture_restart: Arc::new(AtomicBool::new(false)),
             }),
         }
     }
@@ -108,19 +127,20 @@ impl StreamSession {
         }
     }
 
+    fn emit_log_room(&self, room_name: &str, line: &str) {
+        let tagged = log_room_tag(room_name, line);
+        self.emit_log(&tagged);
+    }
+
     fn emit_log(&self, line: &str) {
         self.push_log_line(line);
         if line == "READY" || line.contains("Connected — streaming") {
             *self.inner.phase.lock() = StreamPhase::Streaming;
-            if self
+            // `airplay_reconnect` recovered is logged from the sender once audio playout resumes.
+            let _ = self
                 .inner
                 .reconnect_recover_pending
-                .swap(false, Ordering::SeqCst)
-            {
-                self.push_log_line(
-                    &HealthEpisode::Recovered.format_line("airplay_reconnect"),
-                );
-            }
+                .swap(false, Ordering::SeqCst);
         }
         if line.contains("episode=disconnect") || line.contains("episode=reconnecting") {
             *self.inner.phase.lock() = StreamPhase::Pairing;
@@ -132,7 +152,7 @@ impl StreamSession {
         host: String,
         port: u16,
         pin: Option<String>,
-        _name: String,
+        name: String,
         mute_local: bool,
         use_virtual_output: bool,
         render_device_id: Option<String>,
@@ -140,12 +160,57 @@ impl StreamSession {
         overrides: Option<StreamProfileOverrides>,
         discovery_hint: Option<&[RaopReceiver]>,
     ) -> anyhow::Result<()> {
+        let profile = StreamingProfileResolver::resolve(settings, overrides.as_ref());
+        let id = room_id(&host, port);
+        let mut pins = HashMap::new();
+        if let Some(p) = pin {
+            pins.insert(id.clone(), p);
+        }
+        self.start_multi(
+            vec![StreamTarget {
+                room_id: id,
+                host,
+                port,
+                name,
+                profile,
+            }],
+            pins,
+            mute_local,
+            use_virtual_output,
+            render_device_id,
+            settings,
+            discovery_hint,
+        )
+    }
+
+    pub fn start_multi(
+        &self,
+        targets: Vec<StreamTarget>,
+        pins: HashMap<String, String>,
+        mute_local: bool,
+        use_virtual_output: bool,
+        render_device_id: Option<String>,
+        settings: &AppSettings,
+        discovery_hint: Option<&[RaopReceiver]>,
+    ) -> anyhow::Result<()> {
         if self.is_active() {
             anyhow::bail!("Already streaming.");
         }
+        if let Some(msg) = crate::receive::outbound_blocked_reason() {
+            anyhow::bail!("{msg}");
+        }
+        if targets.is_empty() {
+            anyhow::bail!("No receivers selected.");
+        }
+        if targets.len() > settings.max_concurrent_rooms_usize() {
+            anyhow::bail!(
+                "Too many rooms ({}); max is {}.",
+                targets.len(),
+                settings.max_concurrent_rooms_usize()
+            );
+        }
+
         self.inner.stop.store(false, Ordering::SeqCst);
-        let profile = StreamingProfileResolver::resolve(settings, overrides.as_ref());
-        *self.inner.active_profile.lock() = Some(profile.clone());
         let sid = format!("{:08x}", rand::random::<u32>());
         *self.inner.session_id.lock() = Some(sid.clone());
         *self.inner.started_at.lock() = Some(Instant::now());
@@ -153,41 +218,73 @@ impl StreamSession {
         *self.inner.last_stability_tier.lock() = 0;
         *self.inner.stream_metrics.lock() = StreamMetrics::default();
         *self.inner.phase.lock() = StreamPhase::Pairing;
+        *self.inner.active_profile.lock() = Some(targets[0].profile.clone());
+        *self.inner.pin_txs.lock() = HashMap::new();
+        self.inner.workers.lock().clear();
 
+        let profile_ref = &targets[0].profile;
         let mut calibration = settings.stability_calibration.clone();
-        calibration.clamp_extra_for_profile(&profile);
-        let machine_extra = calibration.recommended_extra_prebuffer_frames;
+        calibration.clamp_extra_for_profile(profile_ref);
+        let mut machine_extra = calibration.recommended_extra_prebuffer_frames;
+        if use_virtual_output {
+            machine_extra = machine_extra.max(2);
+            if machine_extra > calibration.recommended_extra_prebuffer_frames {
+                self.emit_log(
+                    "Virtual output: applying VB-Cable baseline extra prebuffer for this session.",
+                );
+            }
+        }
+        let live_extra = Arc::new(AtomicI32::new(machine_extra));
+        *self.inner.live_machine_extra.lock() = Some(Arc::clone(&live_extra));
 
-        self.emit_log(&format!("--- session start id={sid} ---"));
-        self.emit_log(&profile.summary_line());
+        self.emit_log(&format!("--- session start id={sid} rooms={} ---", targets.len()));
+        if targets.len() > 1 {
+            self.emit_log(
+                "Multi-room: speakers may be slightly out of sync between rooms (see Settings).",
+            );
+            self.emit_log("[health] episode=capture_hub_start detail=shared_capture");
+        }
+        for t in &targets {
+            self.emit_log_room(&t.name, &t.profile.summary_line());
+        }
         self.emit_log(&format!(
             "Stability calibration: extra_prebuffer_frames={machine_extra} (persisted)"
         ));
 
-        warn_if_missing_txt(&host, port, discovery_hint, |m| self.emit_log(m));
+        for t in &targets {
+            warn_if_missing_txt(&t.host, t.port, discovery_hint, |m| {
+                self.emit_log_room(&t.name, m);
+            });
+        }
 
-        let capture_id = resolve_capture_id(
+        let capture_source = resolve_capture_source(
             use_virtual_output,
             render_device_id.as_deref(),
             &mut *self.inner.saved_default.lock(),
             |m| self.emit_log(m),
         )?;
 
-        let (pin_tx, pin_rx) = bounded::<String>(1);
-        *self.inner.pin_tx.lock() = Some(pin_tx.clone());
-        if let Some(p) = pin {
-            let _ = pin_tx.send(p);
-        }
+        let (capture_health_tx, capture_health_master) = bounded::<String>(64);
+        let log_cap = self.clone();
+        std::thread::spawn(move || {
+            while let Ok(line) = capture_health_master.recv() {
+                log_cap.push_log_line(&line);
+            }
+        });
 
-        let (capture_health_tx, capture_health_rx) = bounded::<String>(64);
         let metrics_arc = Arc::clone(&self.inner.stream_metrics);
-        let mut capture = LoopbackCapture::start(
-            capture_id.as_deref(),
+        self.inner.capture_restart.store(false, Ordering::SeqCst);
+        let mut capture = LoopbackCapture::start_with_restart(
+            capture_source,
             Some(capture_health_tx),
             Some(metrics_arc),
+            Arc::clone(&self.inner.capture_restart),
         )?;
-        let pcm_rx = capture.take_receiver();
+        let pcm_source = capture.take_receiver();
         *self.inner.capture.lock() = Some(capture);
+
+        let fanout = CaptureFanout::start(pcm_source);
+        *self.inner.fanout.lock() = Some(fanout);
 
         if mute_local {
             self.emit_log(
@@ -199,122 +296,71 @@ impl StreamSession {
             }
         }
 
-        let creds = load_credentials(&host, port);
-        if creds.is_some() {
-            self.emit_log("Using saved pairing.");
-        }
-
-        self.emit_log("Opening AirPlay session…");
-
-        let inner = Arc::clone(&self.inner);
-        let log_session = self.clone();
-        let log_err = self.clone();
-        let host_c = host.clone();
-        let profile_c = profile.clone();
-        let machine_extra_c = machine_extra;
         let use_virtual_output_c = use_virtual_output;
-        let metrics_worker = Arc::clone(&self.inner.stream_metrics);
-        let stop_flag = Arc::clone(&inner.stop);
-        inner.stop.store(false, Ordering::SeqCst);
+        let capture_restart_c = Arc::clone(&self.inner.capture_restart);
+        let stop_flag = Arc::clone(&self.inner.stop);
 
-        let worker_gen = inner.worker_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let handle = std::thread::spawn(move || {
-            let stability = Arc::new(parking_lot::Mutex::new(StabilityController::new(
-                &profile_c,
-                machine_extra_c,
-            )));
-            let mut creds = creds;
-            loop {
-                if stop_flag.load(Ordering::SeqCst) {
-                    break;
-                }
-                let stability_cb = Arc::clone(&stability);
-                let log_session_cb = log_session.clone();
-                let inner_cb = Arc::clone(&inner);
-                let after_reconnect = inner
-                    .reconnect_recover_pending
-                    .load(Ordering::SeqCst);
-                let result = AirPlaySender::run(
-                    SenderConfig {
-                        host: &host_c,
-                        port,
-                        name: "win2ap",
-                        credentials: creds.clone(),
-                        profile: &profile_c,
-                        pin: None,
-                        after_reconnect,
-                        machine_extra_prebuffer: machine_extra_c,
-                        metrics: Arc::clone(&metrics_worker),
-                        use_virtual_output: use_virtual_output_c,
-                    },
-                    &pcm_rx,
-                    &capture_health_rx,
-                    &pin_rx,
-                    Arc::clone(&stop_flag),
-                    move |line| {
-                        if line == "READY"
-                            && inner_cb
-                                .reconnect_recover_pending
-                                .load(Ordering::SeqCst)
-                        {
-                            stability_cb.lock().reset_reconnect();
-                        }
-                        log_session_cb.emit_log(line);
-                    },
-                );
-                match result {
-                    Ok(()) => break,
-                    Err(e) => {
-                        if stop_flag.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        inner
-                            .reconnect_recover_pending
-                            .store(true, Ordering::SeqCst);
-                        let attempt = stability.lock().next_reconnect_attempt();
-                        if attempt > StabilityController::MAX_RECONNECT {
-                            log_err.emit_log(
-                                &HealthEpisode::GiveUp.format_line(&format!("{e:#}")),
-                            );
-                            log_err.emit_log(&format!("Error: {e:#} (gave up reconnecting)"));
-                            *inner.phase.lock() = StreamPhase::Error;
-                            break;
-                        }
-                        creds = load_credentials(&host_c, port).or(creds);
-                        let delay = stability.lock().reconnect_delay_ms();
-                        log_err.emit_log(&format!(
-                            "[health] episode=reconnecting attempt={attempt} in {delay}ms ({e:#})"
-                        ));
-                        let _ = stability.lock().record_stress("reconnecting");
-                        let mut flushed = 0usize;
-                        while pcm_rx.try_recv().is_ok() {
-                            flushed += 1;
-                        }
-                        if flushed > 0 {
-                            log_err.emit_log(&format!(
-                                "Flushed {flushed} captured frame(s) while reconnecting."
-                            ));
-                        }
-                        std::thread::sleep(Duration::from_millis(delay));
-                    }
-                }
+        for target in targets {
+            let room_pcm = self
+                .inner
+                .fanout
+                .lock()
+                .as_ref()
+                .expect("fanout")
+                .subscribe(&target.room_id);
+
+            let (pin_tx, pin_rx) = bounded::<String>(1);
+            if let Some(p) = pins.get(&target.room_id) {
+                let _ = pin_tx.send(p.clone());
             }
-            if inner.worker_generation.load(Ordering::SeqCst) == worker_gen
-                && !stop_flag.load(Ordering::SeqCst)
-                && *inner.phase.lock() != StreamPhase::Error
-            {
-                *inner.phase.lock() = StreamPhase::Error;
-                log_err.emit_log("Error: stream worker stopped unexpectedly.");
+            self.inner
+                .pin_txs
+                .lock()
+                .insert(target.room_id.clone(), pin_tx);
+
+            let creds = load_credentials(&target.host, target.port);
+            if creds.is_some() {
+                self.emit_log_room(&target.name, "Using saved pairing.");
             }
-        });
-        *self.inner.worker.lock() = Some(handle);
+            self.emit_log_room(&target.name, "Opening AirPlay session…");
+
+            let (_room_health_tx, room_health_rx) = bounded::<String>(8);
+
+            let handle = spawn_room_worker(
+                Arc::clone(&self.inner),
+                self.clone(),
+                target,
+                creds,
+                room_pcm,
+                room_health_rx,
+                pin_rx,
+                live_extra.clone(),
+                use_virtual_output_c,
+                Arc::clone(&capture_restart_c),
+                Arc::clone(&stop_flag),
+            );
+            self.inner.workers.lock().push(handle);
+        }
         Ok(())
     }
 
     pub fn submit_pin(&self, pin: String) -> anyhow::Result<()> {
-        if let Some(tx) = self.inner.pin_tx.lock().as_ref() {
+        let pins = self.inner.pin_txs.lock();
+        if pins.len() == 1 {
+            if let Some(tx) = pins.values().next() {
+                tx.send(pin)?;
+                self.emit_log("Sent pairing code to sender.");
+            }
+        } else {
+            anyhow::bail!("Multiple rooms are pairing — use submit_pin_for_room.");
+        }
+        Ok(())
+    }
+
+    pub fn submit_pin_for_room(&self, room_id: &str, pin: String) -> anyhow::Result<()> {
+        if let Some(tx) = self.inner.pin_txs.lock().get(room_id) {
             tx.send(pin)?;
-            self.emit_log("Sent pairing code to sender.");
+            self.emit_log(&format!("Sent pairing code for room {room_id}."));
         }
         Ok(())
     }
@@ -326,11 +372,19 @@ impl StreamSession {
         *self.inner.phase.lock() = StreamPhase::Stopping;
         self.inner.worker_generation.fetch_add(1, Ordering::SeqCst);
         self.inner.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.inner.worker.lock().take() {
+        let had_fanout = self.inner.fanout.lock().is_some();
+        let handles: Vec<_> = self.inner.workers.lock().drain(..).collect();
+        for h in handles {
             let _ = h.join();
         }
+        if had_fanout {
+            self.emit_log("[health] episode=capture_hub_stop detail=shared_capture");
+        }
+        *self.inner.fanout.lock() = None;
+        self.inner.pin_txs.lock().clear();
         let settings = AppSettings::load();
         self.write_session_summary(&settings);
+        *self.inner.live_machine_extra.lock() = None;
         *self.inner.capture.lock() = None;
         if let Some(m) = self.inner.mute.lock().take() {
             let _ = m.restore();
@@ -388,6 +442,24 @@ impl StreamSession {
                 tier,
                 effective,
             );
+            let diagnosis = metrics.last_diagnosis();
+            let allow_live = matches!(
+                diagnosis,
+                "healthy" | "playout_underrun" | "clock_drift"
+            );
+            if allow_live {
+                if let Some(ref live) = *self.inner.live_machine_extra.lock() {
+                    let live_v = live.load(Ordering::Relaxed);
+                    if live_v > updated.stability_calibration.recommended_extra_prebuffer_frames {
+                        updated
+                            .stability_calibration
+                            .recommended_extra_prebuffer_frames = live_v;
+                    }
+                }
+            }
+            updated
+                .stability_calibration
+                .clamp_extra_for_profile(profile_snap);
             let after = updated.stability_calibration.recommended_extra_prebuffer_frames;
             if after != before {
                 self.emit_log(&format!(
@@ -413,12 +485,127 @@ impl Default for StreamSession {
     }
 }
 
-fn resolve_capture_id(
+fn spawn_room_worker(
+    inner: Arc<SessionInner>,
+    log_session: StreamSession,
+    target: StreamTarget,
+    mut creds: Option<HapCredentials>,
+    pcm_rx: crossbeam_channel::Receiver<FramePcm>,
+    capture_health_rx: crossbeam_channel::Receiver<String>,
+    pin_rx: crossbeam_channel::Receiver<String>,
+    live_extra: Arc<AtomicI32>,
+    use_virtual_output: bool,
+    capture_restart: Arc<AtomicBool>,
+    stop_flag: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    let room_name = target.name.clone();
+    let host_c = target.host.clone();
+    let port = target.port;
+    let profile_c = target.profile.clone();
+    let metrics_worker = Arc::new(Mutex::new(StreamMetrics::default()));
+    let reconnect_flag = Arc::new(AtomicBool::new(false));
+    let room_played = Arc::new(AtomicBool::new(false));
+    let _worker_gen = inner.worker_generation.fetch_add(1, Ordering::SeqCst) + 1;
+
+    std::thread::spawn(move || {
+        let stability = Arc::new(parking_lot::Mutex::new(StabilityController::new(
+            &profile_c,
+            live_extra.load(Ordering::Relaxed),
+            use_virtual_output,
+        )));
+        loop {
+            if stop_flag.load(Ordering::SeqCst) {
+                break;
+            }
+            let after_reconnect = reconnect_flag.load(Ordering::SeqCst);
+            let log_name = room_name.clone();
+            let log_sess = log_session.clone();
+            let reconnect_cb = Arc::clone(&reconnect_flag);
+            let played_cb = Arc::clone(&room_played);
+            let stability_cb = Arc::clone(&stability);
+            let result = AirPlaySender::run(
+                SenderConfig {
+                    host: &host_c,
+                    port,
+                    name: "win2ap",
+                    credentials: creds.clone(),
+                    profile: &profile_c,
+                    pin: None,
+                    after_reconnect,
+                    machine_extra_prebuffer: live_extra.load(Ordering::Relaxed),
+                    live_machine_extra: Some(Arc::clone(&live_extra)),
+                    metrics: Arc::clone(&metrics_worker),
+                    use_virtual_output,
+                    capture_restart: Some(Arc::clone(&capture_restart)),
+                },
+                &pcm_rx,
+                &capture_health_rx,
+                &pin_rx,
+                Arc::clone(&stop_flag),
+                move |line| {
+                    if line == "READY" || line.contains("Connected — streaming") {
+                        played_cb.store(true, Ordering::SeqCst);
+                    }
+                    if line == "READY" && reconnect_cb.load(Ordering::SeqCst) {
+                        stability_cb.lock().reset_reconnect();
+                        reconnect_cb.store(false, Ordering::SeqCst);
+                    }
+                    log_sess.emit_log_room(&log_name, &line);
+                },
+            );
+            match result {
+                Ok(()) => break,
+                Err(e) => {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if !room_played.load(Ordering::SeqCst) {
+                        log_session.emit_log_room(&room_name, &format!("Error: {e:#}"));
+                        break;
+                    }
+                    reconnect_flag.store(true, Ordering::SeqCst);
+                    inner
+                        .reconnect_recover_pending
+                        .store(true, Ordering::SeqCst);
+                    let attempt = stability.lock().next_reconnect_attempt();
+                    if attempt > ROOM_MAX_RECONNECT_ATTEMPTS {
+                        log_session.emit_log_room(
+                            &room_name,
+                            &HealthEpisode::GiveUp.format_line(&format!("{e:#}")),
+                        );
+                        log_session.emit_log_room(
+                            &room_name,
+                            "[health] episode=room_gave_up detail=reconnect_budget",
+                        );
+                        break;
+                    }
+                    creds = load_credentials(&host_c, port).or(creds);
+                    let delay = stability.lock().reconnect_delay_ms();
+                    log_session.emit_log_room(
+                        &room_name,
+                        &format!(
+                            "[health] episode=room_reconnect_scheduled detail=attempt {attempt} delay_ms={delay}"
+                        ),
+                    );
+                    let _ = stability.lock().record_stress("reconnecting");
+                    while pcm_rx.try_recv().is_ok() {}
+                    std::thread::sleep(Duration::from_millis(delay));
+                }
+            }
+        }
+        log_session.emit_log_room(
+            &room_name,
+            "[health] episode=room_leave detail=worker_exit",
+        );
+    })
+}
+
+fn resolve_capture_source(
     use_virtual_output: bool,
     render_device_id: Option<&str>,
     saved_default: &mut Option<String>,
     mut log: impl FnMut(&str),
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<CaptureSource> {
     if use_virtual_output {
         let cable = VirtualOutput::find_virtual_cable()?.ok_or_else(|| {
             anyhow::anyhow!(
@@ -437,18 +624,34 @@ fn resolve_capture_id(
                 cable.name
             ));
         }
+        if let Some(out) = VirtualOutput::find_cable_output_capture()? {
+            log(&format!(
+                "Capture source: {} (direct recording endpoint)",
+                out.name
+            ));
+            return Ok(CaptureSource::DirectCapture {
+                capture_device_id: out.id,
+            });
+        }
         log(&format!(
-            "Capture source: {}",
+            "Capture source: {} (loopback)",
             default_device::describe_device(&cable.id)
         ));
-        return Ok(Some(cable.id));
+        return Ok(CaptureSource::LoopbackRender {
+            render_device_id: Some(cable.id),
+        });
     }
     let id = render_device_id.map(|s| s.to_string());
     log(&match id.as_deref() {
-        None => "Capture source: Windows default output".into(),
-        Some(i) => format!("Capture source: {}", default_device::describe_device(i)),
+        None => "Capture source: Windows default output (loopback)".into(),
+        Some(i) => format!(
+            "Capture source: {} (loopback)",
+            default_device::describe_device(i)
+        ),
     });
-    Ok(id)
+    Ok(CaptureSource::LoopbackRender {
+        render_device_id: id,
+    })
 }
 
 pub fn log_to_file(line: &str) {
@@ -517,10 +720,12 @@ fn warn_if_missing_txt(
     if !discovery::txt_for_host(hint.unwrap_or(&[]), host, port).is_empty() {
         return;
     }
-    if let Ok(rt) = tokio::runtime::Runtime::new() {
-        if let Ok(found) = rt.block_on(discovery::discover(Duration::from_millis(500))) {
-            if !discovery::txt_for_host(&found, host, port).is_empty() {
-                return;
+    if tokio::runtime::Handle::try_current().is_err() {
+        if let Ok(rt) = tokio::runtime::Runtime::new() {
+            if let Ok(found) = rt.block_on(discovery::discover(Duration::from_millis(500))) {
+                if !discovery::txt_for_host(&found, host, port).is_empty() {
+                    return;
+                }
             }
         }
     }

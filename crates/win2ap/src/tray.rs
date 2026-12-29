@@ -20,9 +20,13 @@ use winit::platform::windows::{EventLoopBuilderExtWindows, WindowAttributesExtWi
 use winit::window::Window;
 use win2ap_core::health::tray_message_for_health;
 use win2ap_core::RaopReceiver;
+use std::collections::HashMap;
+
+use win2ap_core::room::room_id;
 use win2ap_core::session::{
-    discover_receivers, test_connection_timeout, StreamPhase, StreamSession,
+    discover_receivers, test_connection_timeout, StreamPhase, StreamSession, StreamTarget,
 };
+use win2ap_core::firewall::{launch_firewall_for_receive, launch_firewall_for_receiver, receive_has_inbound_rule};
 use win2ap_core::settings::AppSettings;
 use win2ap_core::updater::{
     apply_update, check_for_update, is_newer_version, running_version, should_run_automatic_check,
@@ -30,17 +34,21 @@ use win2ap_core::updater::{
 };
 use win2ap_core::UpdateCheckStatus;
 use win2ap_core::VirtualOutput;
+use win2ap_core::{ReceiveService, receive_is_active};
 
 use crate::ui;
 use crate::win32::startup;
 
 const ID_STOP: &str = "win2ap.menu.stop";
+const ID_FIREWALL_HELP: &str = "win2ap.menu.firewall";
 const ID_SETTINGS: &str = "win2ap.menu.settings";
 const ID_REFRESH: &str = "win2ap.menu.refresh";
 const ID_EXIT: &str = "win2ap.menu.exit";
 const ID_CHECK_UPDATES: &str = "win2ap.menu.check_updates";
 const ID_INSTALL_UPDATE: &str = "win2ap.menu.install_update";
 const ID_STREAM_PREFIX: &str = "win2ap.menu.stream.";
+const ID_STREAM_SELECTED: &str = "win2ap.menu.stream_selected";
+const ID_RECEIVE_TOGGLE: &str = "win2ap.menu.receive_toggle";
 const TOOLTIP_IDLE: &str = "Click to start streaming";
 const TOOLTIP_CONNECTING: &str = "Connecting...";
 
@@ -57,6 +65,8 @@ pub(crate) struct TrayState {
     pump_window: Option<Window>,
     pending_update_check: Arc<Mutex<Option<(AppSettings, UpdateCheckResult)>>>,
     last_update_notified: Option<String>,
+    active_stream_host: Arc<Mutex<Option<String>>>,
+    receive: Arc<ReceiveService>,
 }
 
 #[derive(Debug)]
@@ -113,6 +123,7 @@ impl TrayApp {
             &self.state.receivers,
             &self.state.status,
             self.state.session.is_active(),
+            receive_is_active(),
         );
         let tray = TrayIconBuilder::new()
             .with_id(TrayIconId::new("win2ap.main"))
@@ -151,7 +162,10 @@ impl ApplicationHandler<TrayWake> for TrayApp {
         }
         refresh_receivers(&mut self.state);
         if !self.log_wired {
-            wire_log_watch(Arc::clone(&self.state.session));
+            wire_log_watch(
+                Arc::clone(&self.state.session),
+                Arc::clone(&self.state.active_stream_host),
+            );
             self.log_wired = true;
         }
         maybe_start_automatic_update_check(&mut self.state);
@@ -191,6 +205,8 @@ pub fn run_tray() -> anyhow::Result<()> {
     apply_startup_registration(&settings);
     maybe_audio_routing_onboarding(&mut settings);
 
+    let active_stream_host = Arc::new(Mutex::new(None::<String>));
+
     let idle_icon = load_icon("tray.ico")?;
     let streaming_icon = load_icon("tray-streaming.ico")?;
     let session = Arc::new(StreamSession::new());
@@ -206,6 +222,8 @@ pub fn run_tray() -> anyhow::Result<()> {
         pump_window: None,
         pending_update_check: Arc::new(Mutex::new(None)),
         last_update_notified: None,
+        active_stream_host: Arc::clone(&active_stream_host),
+        receive: Arc::new(ReceiveService::new()),
     };
 
     let event_loop = EventLoop::<TrayWake>::with_user_event()
@@ -244,8 +262,15 @@ fn poll_settings_process(state: &mut TrayState) {
     match child.try_wait() {
         Ok(Some(_status)) => {
             state.settings_process = None;
+            let was_streaming = state.session.is_active();
             state.settings = AppSettings::load();
             apply_startup_registration(&state.settings);
+            if was_streaming {
+                balloon(
+                    "win2ap",
+                    "Settings saved. Stop streaming, then start again so quality and delay apply.",
+                );
+            }
             ensure_tray_icon_visible(state);
             rebuild_tray_menu(state);
         }
@@ -267,8 +292,15 @@ fn handle_menu(id: &MenuId, state: &mut TrayState) {
     let key = id.0.as_str();
     if key == ID_STOP {
         let _ = state.session.stop();
+        *state.active_stream_host.lock().unwrap() = None;
         state.status = "Stopped".into();
         rebuild_tray_menu(state);
+        return;
+    }
+    if key == ID_FIREWALL_HELP {
+        if let Some(host) = firewall_menu_host(state) {
+            run_tray_firewall_setup(&host);
+        }
         return;
     }
     if key == ID_SETTINGS {
@@ -300,9 +332,18 @@ fn handle_menu(id: &MenuId, state: &mut TrayState) {
         refresh_receivers(state);
         return;
     }
+    if key == ID_RECEIVE_TOGGLE {
+        toggle_receive(state);
+        return;
+    }
     if key == ID_EXIT {
+        state.receive.stop();
         let _ = state.session.stop();
         std::process::exit(0);
+    }
+    if key == ID_STREAM_SELECTED {
+        start_selected_streams(state);
+        return;
     }
     if let Some(hostport) = key.strip_prefix(ID_STREAM_PREFIX) {
         if let Some(r) = state
@@ -390,10 +431,112 @@ fn quick_start_stream(state: &mut TrayState) {
     );
 }
 
+fn start_selected_streams(state: &mut TrayState) {
+    state.settings = AppSettings::load();
+    let picked = state.settings.selected_stream_targets(&state.receivers);
+    if picked.len() < 2 {
+        balloon(
+            "win2ap",
+            "Select at least two rooms in Settings → Multi-room, then try again.",
+        );
+        return;
+    }
+    if state.session.is_active() {
+        let _ = state.session.stop();
+    }
+    *state.active_stream_host.lock().unwrap() = None;
+    state.status = format!("Connecting to {} rooms…", picked.len());
+    rebuild_tray_menu(state);
+
+    let settings = state.settings.clone();
+    let session = Arc::clone(&state.session);
+    let discovery_hint = state.receivers.clone();
+    std::thread::spawn(move || {
+        wire_multi_pin_prompts(&session);
+        let mut targets = Vec::new();
+        let pins = HashMap::new();
+        for (room, host, port) in picked {
+            targets.push(StreamTarget {
+                room_id: room.id.clone(),
+                host: host.clone(),
+                port,
+                name: room.display_name.clone(),
+                profile: settings.profile_for_room(&room),
+            });
+        }
+        let hint = discovery_hint.as_slice();
+        if let Err(e) = session.start_multi(
+            targets,
+            pins,
+            settings.mute_local_speakers,
+            settings.use_virtual_output,
+            settings.render_device_id.clone(),
+            &settings,
+            Some(hint),
+        ) {
+            let _ = session.stop();
+            balloon("win2ap", &format!("{e:#}"));
+        }
+    });
+}
+
+fn wire_multi_pin_prompts(session: &Arc<StreamSession>) {
+    let sub = session.subscribe_logs();
+    let session_c = Arc::clone(session);
+    std::thread::spawn(move || {
+        while let Ok(line) = sub.recv() {
+            if line.contains("NEED_PIN") {
+                let (room_label, room_id) = parse_room_from_log(&line);
+                if let Some(pin) = ui::pin_prompt::prompt(&room_label) {
+                    let settings = AppSettings::load();
+                    let id = room_id.or_else(|| {
+                        settings
+                            .rooms
+                            .iter()
+                            .find(|r| r.display_name == room_label)
+                            .map(|r| r.id.clone())
+                    });
+                    if let Some(id) = id {
+                        let _ = session_c.submit_pin_for_room(&id, pin);
+                    } else {
+                        let _ = session_c.submit_pin(pin);
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn parse_room_from_log(line: &str) -> (String, Option<String>) {
+    if let Some(rest) = line.strip_prefix('[') {
+        if let Some((name, _)) = rest.split_once(']') {
+            if let Some(hostport) = name.split_once(" @ ") {
+                return (hostport.0.to_string(), Some(hostport.1.to_string()));
+            }
+            return (name.to_string(), None);
+        }
+    }
+    if let Some(idx) = line.find("room=") {
+        let tail = &line[idx + 5..];
+        let name = tail
+            .split_whitespace()
+            .next()
+            .unwrap_or("Receiver")
+            .to_string();
+        return (name, None);
+    }
+    ("Receiver".into(), None)
+}
+
 fn start_stream(state: &mut TrayState, host: String, port: u16, name: String) {
     if state.session.is_active() {
         let _ = state.session.stop();
     }
+    *state
+        .active_stream_host
+        .lock()
+        .unwrap() = Some(host.clone());
+    state.settings = AppSettings::load();
     state.settings.last_receiver_host = Some(host.clone());
     state.settings.last_receiver_port = port;
     state.settings.last_receiver_name = Some(name.clone());
@@ -448,6 +591,13 @@ fn refresh_receivers(state: &mut TrayState) {
     match rt.block_on(discover_receivers()) {
         Ok(list) => {
             state.receivers = list;
+            state.settings.merge_discovered_receivers(&state.receivers);
+            if let Some(dupes) = state.settings.duplicate_display_names().first() {
+                state.status = format!(
+                    "Warning: duplicate receiver name “{dupes}” — rename in the Home app"
+                );
+            }
+            let _ = state.settings.save();
             set_idle_ready_status(state);
         }
         Err(e) => {
@@ -484,12 +634,47 @@ fn sync_status_after_connect_attempt(state: &mut TrayState) {
     }
 }
 
+fn toggle_receive(state: &mut TrayState) {
+    state.settings = AppSettings::load();
+    if receive_is_active() {
+        state.receive.stop();
+        state.status = "Receive mode off".into();
+        balloon("win2ap", "Stopped receiving from iPhone.");
+    } else if state.session.is_active() {
+        balloon(
+            "win2ap",
+            "Stop streaming to speakers/TV before receiving from iPhone.",
+        );
+    } else {
+        match state
+            .receive
+            .try_start_when_outbound_idle(&state.settings, false)
+        {
+            Ok(()) => {
+                let name = state.receive.status().display_name;
+                state.status = format!("Receiving as \"{name}\"");
+                if !receive_has_inbound_rule() {
+                    let _ = launch_firewall_for_receive();
+                }
+                balloon(
+                    "win2ap",
+                    "Receive on — pick this PC from AirPlay on your iPhone. \
+                     Allow win2ap in Firewall if prompted. PIN may appear in stream.log.",
+                );
+            }
+            Err(e) => balloon("win2ap", &format!("{e:#}")),
+        }
+    }
+    rebuild_tray_menu(state);
+}
+
 fn rebuild_tray_menu(state: &mut TrayState) {
     let menu = build_menu(
         &state.settings,
         &state.receivers,
         &state.status,
         state.session.is_active(),
+        receive_is_active(),
     );
     if let Some(tray) = state.tray.as_mut() {
         let _ = tray.set_menu(Some(Box::new(menu)));
@@ -539,17 +724,34 @@ fn build_menu(
     receivers: &[RaopReceiver],
     status: &str,
     streaming: bool,
+    receiving: bool,
 ) -> Menu {
     let menu = Menu::new();
     let status_item = menu_item("win2ap.menu.status", status, false);
     let _ = menu.append(&status_item);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let devices = Submenu::new("Stream to…", true);
+    let selected_count = settings
+        .rooms
+        .iter()
+        .filter(|r| r.selected && !r.hidden)
+        .count();
+    if selected_count >= 2 {
+        let _ = devices.append(&menu_item(
+            ID_STREAM_SELECTED,
+            format!("Play selected rooms ({selected_count})"),
+            !streaming,
+        ));
+        let _ = devices.append(&PredefinedMenuItem::separator());
+    }
     if receivers.is_empty() {
         let _ = devices.append(&menu_item("win2ap.menu.none", "(no receivers found)", false));
     } else {
         for r in receivers {
-            let label = format!("{}  ({})", r.name, r.host);
+            let id = room_id(&r.host, r.port);
+            let selected = settings.rooms.iter().any(|x| x.id == id && x.selected);
+            let prefix = if selected { "✓ " } else { "" };
+            let label = format!("{prefix}{}  ({})", r.name, r.host);
             let _ = devices.append(&menu_item(
                 format!("{ID_STREAM_PREFIX}{}", stream_menu_key(r)),
                 label,
@@ -558,7 +760,23 @@ fn build_menu(
         }
     }
     let _ = menu.append(&devices);
+    let receive_label = if receiving {
+        "Stop receiving from iPhone"
+    } else {
+        "Receive from iPhone…"
+    };
+    let _ = menu.append(&menu_item(
+        ID_RECEIVE_TOGGLE,
+        receive_label,
+        !streaming || receiving,
+    ));
     let _ = menu.append(&menu_item(ID_STOP, "Stop streaming", streaming));
+    let firewall_host = streaming.then(|| settings.last_receiver_host.as_deref()).flatten();
+    let _ = menu.append(&menu_item(
+        ID_FIREWALL_HELP,
+        "No sound on TV? Allow in Windows Firewall…",
+        firewall_host.is_some(),
+    ));
     let _ = menu.append(&PredefinedMenuItem::separator());
     if updater_available() {
         let _ = menu.append(&menu_item(
@@ -747,18 +965,79 @@ fn apply_startup_registration(settings: &AppSettings) {
     }
 }
 
-fn wire_log_watch(session: Arc<StreamSession>) {
+fn firewall_menu_host(state: &TrayState) -> Option<String> {
+    state
+        .active_stream_host
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .or_else(|| state.settings.last_receiver_host.clone())
+}
+
+fn run_tray_firewall_setup(host: &str) {
+    match launch_firewall_for_receiver(host) {
+        Ok(()) => {
+            let mut settings = AppSettings::load();
+            settings.note_firewall_allowed(host);
+            let _ = settings.save();
+            crate::win32::dialog::info(
+                "win2ap",
+                "If Windows asked for permission, choose Yes.\r\n\r\n\
+                 Your TV sends timing data back to this PC; Windows Firewall must allow that UDP traffic for sound.",
+            );
+        }
+        Err(e) => crate::win32::dialog::error(
+            "win2ap",
+            &format!("Could not start firewall setup:\n{e}"),
+        ),
+    }
+}
+
+fn offer_firewall_prompt(host: &str) {
+    let mut settings = AppSettings::load();
+    if !settings.should_offer_firewall(host) {
+        return;
+    }
+    let label = settings
+        .last_receiver_name
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(host);
+    let body = format!(
+        "Windows may block audio from {label} until win2ap can receive timing data back from it.\r\n\r\n\
+         Allow this once? (Administrator approval may be required.)"
+    );
+    if crate::win32::dialog::confirm("win2ap — Windows Firewall", &body) {
+        match launch_firewall_for_receiver(host) {
+            Ok(()) => settings.note_firewall_allowed(host),
+            Err(e) => tracing::warn!("firewall setup: {e}"),
+        }
+    } else {
+        settings.decline_firewall_for(host);
+    }
+    let _ = settings.save();
+}
+
+fn wire_log_watch(session: Arc<StreamSession>, active_stream_host: Arc<Mutex<Option<String>>>) {
     std::thread::spawn(move || {
         let sub = session.subscribe_logs();
         let mut was_streaming = false;
         while let Ok(line) = sub.recv() {
             let phase = session.phase();
             if phase == StreamPhase::Streaming && !was_streaming {
+                if let Ok(guard) = active_stream_host.lock() {
+                    if let Some(host) = guard.as_deref() {
+                        offer_firewall_prompt(host);
+                    }
+                }
                 balloon("win2ap", "Streaming PC audio to Apple TV.");
                 was_streaming = true;
             }
             if matches!(phase, StreamPhase::Error | StreamPhase::Idle) {
                 was_streaming = false;
+                if let Ok(mut guard) = active_stream_host.lock() {
+                    *guard = None;
+                }
             }
             if let Some(msg) = tray_message_for_health(&line) {
                 balloon("win2ap", &msg);

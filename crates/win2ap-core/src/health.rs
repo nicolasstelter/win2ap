@@ -15,6 +15,7 @@ pub enum HealthEpisode {
     TvPause,
     TvPlay,
     Calibration,
+    Diagnosis,
 }
 
 impl HealthEpisode {
@@ -35,6 +36,7 @@ impl HealthEpisode {
             Self::TvPause => "tv_pause",
             Self::TvPlay => "tv_play",
             Self::Calibration => "calibration",
+            Self::Diagnosis => "diagnosis",
         }
     }
 
@@ -137,7 +139,9 @@ pub fn should_show_in_tray(line: &str) -> bool {
             || line.contains("episode=stability_tier")
             || line.contains("episode=give_up")
             || line.contains("episode=rtsp_retry")
-            || line.contains("episode=tv_pause");
+            || line.contains("episode=tv_pause")
+            || (line.contains("episode=network_stats")
+                && (line.contains("stress=busy") || line.contains("stress=lossy")));
     }
     line.starts_with("[stats]")
         || line.starts_with("[debug] audio packet send stats")
@@ -178,6 +182,21 @@ pub fn tray_message_for_health(line: &str) -> Option<String> {
     if line.contains("episode=give_up") {
         return Some("Could not reconnect — stop, then start streaming again.".into());
     }
+    if line.contains("episode=network_stats") {
+        if line.contains("stress=lossy") {
+            return Some(
+                "Your speaker asked for audio the stream couldn’t recover — you may have heard a glitch. \
+                 Stats don’t always match what you hear; try Stable preset or wired Wi‑Fi."
+                    .into(),
+            );
+        }
+        if line.contains("stress=busy") {
+            return Some(
+                "Wi‑Fi looks busy — if playback glitches, try Settings → Stable or a wired connection."
+                    .into(),
+            );
+        }
+    }
     None
 }
 
@@ -199,6 +218,7 @@ mod tests {
             (HealthEpisode::TvPause, "tv_pause"),
             (HealthEpisode::TvPlay, "tv_play"),
             (HealthEpisode::Calibration, "calibration"),
+            (HealthEpisode::Diagnosis, "diagnosis"),
         ];
         for (ep, slug) in cases {
             assert_eq!(ep.as_str(), slug);
@@ -249,6 +269,12 @@ mod tests {
         assert!(should_show_in_tray("[health] episode=tv_pause detail=x"));
         assert!(!should_show_in_tray(
             "[health] episode=pcm_backpressure detail=x"
+        ));
+        assert!(!should_show_in_tray(
+            "[health] episode=network_stats detail=rt_req_per_min=1.0 stress=normal"
+        ));
+        assert!(should_show_in_tray(
+            "[health] episode=network_stats detail=rt_req_per_min=10.0 stress=busy"
         ));
     }
 

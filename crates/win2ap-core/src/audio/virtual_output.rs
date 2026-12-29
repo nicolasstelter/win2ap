@@ -1,4 +1,4 @@
-use super::devices::{list_render_devices, RenderDevice};
+use super::devices::{find_capture_device_by_name, list_render_devices, RenderDevice};
 
 pub const INSTALL_URL: &str = "https://vb-audio.com/Cable/";
 
@@ -15,11 +15,21 @@ impl VirtualOutput {
                 ..d
             }))
     }
+
+    /// VB-Audio recording endpoint (preferred capture path vs loopback on CABLE Input).
+    pub fn find_cable_output_capture() -> anyhow::Result<Option<super::devices::CaptureDevice>> {
+        find_capture_device_by_name(is_cable_output)
+    }
 }
 
 pub(crate) fn is_virtual_cable(name: &str) -> bool {
     let n = name.to_lowercase();
     n.contains("cable input") || n.contains("vb-audio virtual cable")
+}
+
+pub(crate) fn is_cable_output(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains("cable output")
 }
 
 #[cfg(test)]

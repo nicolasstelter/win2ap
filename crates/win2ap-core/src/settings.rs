@@ -1,9 +1,26 @@
 use crate::calibration::StabilityCalibration;
+use crate::discovery::RaopReceiver;
 use crate::firewall;
 use crate::paths::AppPaths;
-use crate::profile::StreamingProfileResolver;
+use crate::profile::{EffectiveStreamProfile, StreamingProfileResolver};
+use crate::room::{room_id, RoomPrefs, DEFAULT_MAX_CONCURRENT_ROOMS};
 use serde::{Deserialize, Serialize};
 use std::fs;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiveSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_device_id: Option<String>,
+    #[serde(default = "default_receive_port")]
+    pub listen_port: u16,
+}
+
+fn default_receive_port() -> u16 {
+    7000
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +81,18 @@ pub struct AppSettings {
     pub firewall_declined_hosts: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub firewall_allowed_hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<RoomPrefs>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_room_ids: Vec<String>,
+    #[serde(default = "default_max_rooms")]
+    pub max_concurrent_rooms: u32,
+    #[serde(default)]
+    pub receive: ReceiveSettings,
+}
+
+fn default_max_rooms() -> u32 {
+    DEFAULT_MAX_CONCURRENT_ROOMS as u32
 }
 
 fn default_port() -> u16 {
@@ -90,6 +119,7 @@ impl AppSettings {
         } else {
             Self::default()
         };
+        s.migrate_rooms_from_last_receiver();
         s.normalize();
         s
     }
@@ -116,6 +146,89 @@ impl AppSettings {
             .clamp(0, 6);
         // Tray-only app; legacy C# optional taskbar window is not used in Rust.
         self.show_in_taskbar = false;
+        self.max_concurrent_rooms = self
+            .max_concurrent_rooms
+            .clamp(1, DEFAULT_MAX_CONCURRENT_ROOMS as u32);
+        for room in &mut self.rooms {
+            room.volume_percent = room.volume_percent.min(100);
+            if let Some(ref q) = room.quality_preset {
+                if !StreamingProfileResolver::is_valid_preset(q) {
+                    room.quality_preset = None;
+                }
+            }
+            if let Some(d) = room.playback_delay_ms {
+                if !StreamingProfileResolver::is_valid_delay(d) {
+                    room.playback_delay_ms = None;
+                }
+            }
+        }
+    }
+
+    fn migrate_rooms_from_last_receiver(&mut self) {
+        if !self.rooms.is_empty() {
+            return;
+        }
+        if let Some(host) = self.last_receiver_host.clone() {
+            let id = room_id(&host, self.last_receiver_port);
+            let name = self
+                .last_receiver_name
+                .clone()
+                .unwrap_or_else(|| host.clone());
+            let mut room = RoomPrefs::new(id, name);
+            room.selected = true;
+            self.rooms.push(room);
+        }
+    }
+
+    pub fn max_concurrent_rooms_usize(&self) -> usize {
+        self.max_concurrent_rooms as usize
+    }
+
+    pub fn profile_for_room(&self, room: &RoomPrefs) -> EffectiveStreamProfile {
+        let mut view = self.clone();
+        if let Some(ref q) = room.quality_preset {
+            view.streaming_quality_preset = q.clone();
+        }
+        if let Some(d) = room.playback_delay_ms {
+            view.playback_delay_ms = d;
+        }
+        StreamingProfileResolver::resolve(&view, None)
+    }
+
+    pub fn merge_discovered_receivers(&mut self, discovered: &[RaopReceiver]) {
+        for r in discovered {
+            let id = room_id(&r.host, r.port);
+            if let Some(existing) = self.rooms.iter_mut().find(|x| x.id == id) {
+                existing.display_name = r.name.clone();
+            } else {
+                self.rooms.push(RoomPrefs::new(id, &r.name));
+            }
+        }
+    }
+
+    pub fn duplicate_display_names(&self) -> Vec<String> {
+        let mut counts = std::collections::HashMap::<String, usize>::new();
+        for r in &self.rooms {
+            *counts.entry(r.display_name.clone()).or_insert(0) += 1;
+        }
+        counts
+            .into_iter()
+            .filter(|(_, c)| *c > 1)
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    pub fn selected_stream_targets(
+        &self,
+        discovered: &[RaopReceiver],
+    ) -> Vec<(RoomPrefs, String, u16)> {
+        let mut out = Vec::new();
+        for room in self.rooms.iter().filter(|r| r.selected && !r.hidden) {
+            if let Some(r) = discovered.iter().find(|d| room_id(&d.host, d.port) == room.id) {
+                out.push((room.clone(), r.host.clone(), r.port));
+            }
+        }
+        out
     }
 
     pub fn copy_from(&mut self, other: &AppSettings) {
@@ -265,6 +378,20 @@ mod tests {
             back.stability_calibration.recommended_extra_prebuffer_frames,
             3
         );
+    }
+
+    #[test]
+    fn migrate_last_receiver_into_rooms() {
+        let mut s = AppSettings {
+            last_receiver_host: Some("192.168.1.5".into()),
+            last_receiver_port: 7000,
+            last_receiver_name: Some("Kitchen".into()),
+            ..Default::default()
+        };
+        s.migrate_rooms_from_last_receiver();
+        assert_eq!(s.rooms.len(), 1);
+        assert_eq!(s.rooms[0].id, "192.168.1.5:7000");
+        assert!(s.rooms[0].selected);
     }
 
     #[test]

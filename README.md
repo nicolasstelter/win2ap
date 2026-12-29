@@ -23,7 +23,7 @@ cd win2ap
 cargo build --release -p win2ap
 ```
 
-The binary is at `target\release\win2ap.exe`. Firewall help in Settings finds `scripts\setup-firewall.ps1` next to the exe or, when running from `target\release`, in the repo `scripts\` folder.
+The binary is at `target\release\win2ap.exe`. On first stream to each TV, win2ap can prompt for a Windows Firewall rule; you can also use the tray menu or **Settings… → Troubleshooting**. The helper script lives under `scripts\setup-firewall.ps1` (beside the exe when installed).
 
 No Node.js or .NET required to **run** the release binary.
 
@@ -35,7 +35,7 @@ Double-click `target\release\win2ap.exe` for the tray app.
 
 **Left-click** the notification-area icon to start streaming (uses your last receiver, or the only device found). **Right-click** for **Stream to…**, **Stop streaming**, and **Settings…**.
 
-**Settings…** covers streaming quality, VB-Cable vs direct loopback, mute, **Start with Windows**, firewall help, and the log file.
+**Settings…** covers streaming quality, VB-Cable vs direct loopback, mute, **Start with Windows**, firewall troubleshooting, and the log file.
 
 CLI:
 
