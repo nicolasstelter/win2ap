@@ -1,0 +1,15 @@
+[package]
+name = "raop_discover_spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "raop_discover_spike"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+win2ap-core = { path = "../../crates/win2ap-core" }

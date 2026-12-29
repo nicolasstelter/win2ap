@@ -4,6 +4,8 @@ members = [
     "crates/win2ap-core",
     "crates/win2ap",
     "examples/ap2_spike",
+    "examples/atv_route_spike",
+    "examples/raop_discover_spike",
 ]
 
 [workspace.package]
