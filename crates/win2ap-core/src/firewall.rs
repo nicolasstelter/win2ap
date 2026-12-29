@@ -77,17 +77,7 @@ pub fn launch_firewall_for_receiver(host: &str) -> Result<(), String> {
 }
 
 fn receive_firewall_script() -> PathBuf {
-    let exe_dir = exe_dir();
-    let beside = exe_dir.join("scripts").join("setup-firewall-receive.ps1");
-    if beside.is_file() {
-        return beside;
-    }
-    exe_dir
-        .join("..")
-        .join("..")
-        .join("..")
-        .join("scripts")
-        .join("setup-firewall-receive.ps1")
+    AppPaths::firewall_receive_script(&exe_dir())
 }
 
 pub fn receive_has_inbound_rule() -> bool {

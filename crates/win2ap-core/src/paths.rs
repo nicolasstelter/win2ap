@@ -55,29 +55,31 @@ impl AppPaths {
     }
 
     pub fn firewall_receive_script(exe_dir: &std::path::Path) -> PathBuf {
-        let beside = exe_dir.join("scripts").join("setup-firewall-receive.ps1");
-        if beside.is_file() {
-            return beside;
-        }
-        exe_dir
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("scripts")
-            .join("setup-firewall-receive.ps1")
+        Self::resolve_firewall_script(exe_dir, "setup-firewall-receive.ps1")
     }
 
     pub fn firewall_script(exe_dir: &std::path::Path) -> PathBuf {
-        let beside = exe_dir.join("scripts").join("setup-firewall.ps1");
+        Self::resolve_firewall_script(exe_dir, "setup-firewall.ps1")
+    }
+
+    /// Installed layout: `{exe_dir}/scripts/<name>`. Dev builds walk up from the exe (e.g.
+    /// `target/debug` or `target/debug/deps`) until `scripts/<name>` exists.
+    fn resolve_firewall_script(exe_dir: &std::path::Path, script_name: &str) -> PathBuf {
+        let beside = exe_dir.join("scripts").join(script_name);
         if beside.is_file() {
             return beside;
         }
-        exe_dir
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("scripts")
-            .join("setup-firewall.ps1")
+        let mut dir = exe_dir.to_path_buf();
+        for _ in 0..8 {
+            let candidate = dir.join("scripts").join(script_name);
+            if candidate.is_file() {
+                return candidate;
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+        beside
     }
 }
 

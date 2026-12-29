@@ -55,7 +55,10 @@ pub fn apply_before_stream(
 
     #[cfg(not(feature = "atv-mrp-route"))]
     {
-        log("[health] episode=atv_route_fail detail=win2ap built without atv-mrp-route feature");
+        log(&format!(
+            "[health] episode=atv_route_fail detail=win2ap built without atv-mrp-route feature host={}",
+            target.host
+        ));
         if route.strict {
             anyhow::bail!("atv-mrp-route feature not enabled in this build");
         }
